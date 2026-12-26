@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import type { BallEvent } from '@krikbuzz/contracts';
+import { useDialogBehavior } from '../hooks/useDialogBehavior.js';
 
 interface BallReceiptModalProps {
   ball: BallEvent | null;
@@ -7,26 +8,15 @@ interface BallReceiptModalProps {
 }
 
 export function BallReceiptModal({ ball, onClose }: BallReceiptModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
-    if (!ball) return;
-    openerRef.current = document.activeElement as HTMLElement | null;
-    closeBtnRef.current?.focus();
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      openerRef.current?.focus?.();
-    };
-  }, [ball, onClose]);
+  const { backdropProps } = useDialogBehavior({
+    open: Boolean(ball),
+    onClose,
+    dialogRef,
+    initialFocusRef: closeBtnRef,
+  });
 
   if (!ball) return null;
 
@@ -34,14 +24,9 @@ export function BallReceiptModal({ ball, onClose }: BallReceiptModalProps) {
   const scoreBeforeWkts = ball.score.wickets - (ball.wicket ? 1 : 0);
 
   return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <div className="modal-backdrop" role="presentation" {...backdropProps}>
       <div
+        ref={dialogRef}
         className="modal-sheet"
         role="dialog"
         aria-modal="true"
@@ -56,6 +41,7 @@ export function BallReceiptModal({ ball, onClose }: BallReceiptModalProps) {
             type="button"
             className="btn-tactile btn-compact"
             onClick={onClose}
+            aria-label="Close ball receipt"
           >
             Close
           </button>

@@ -1007,6 +1007,21 @@
   color: var(--ivory);
 }
 
+.form-input--error {
+  border-color: #c95d63;
+}
+
+.password-input-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.field-error {
+  font-size: 0.78rem;
+  color: #f3a1a5;
+}
+
 /* Mobile Bottom Nav */
 .mobile-bottom-nav {
   display: none;

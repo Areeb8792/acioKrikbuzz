@@ -9,6 +9,7 @@ import type {
   WsServerEvent,
 } from '@krikbuzz/contracts';
 import {
+  ApiError,
   buildWsUrl,
   fetchBallsSince,
   fetchChatMessages,
@@ -111,6 +112,9 @@ export function useMatchStore(matchId = 'demo') {
   const updateUserSession = useCallback((nextUser: UserPublic | null, token?: string | null) => {
     if (token !== undefined) setStoredToken(token);
     setUser(nextUser);
+    if (!nextUser) {
+      setMyPredictions([]);
+    }
   }, []);
 
   useEffect(() => {
@@ -146,8 +150,20 @@ export function useMatchStore(matchId = 'demo') {
         );
       }
       if (hasUser) {
-        const mine = await fetchMyPredictions(matchId);
-        if (mountedRef.current) setMyPredictions(mine.predictions);
+        try {
+          const mine = await fetchMyPredictions(matchId);
+          if (mountedRef.current) setMyPredictions(mine.predictions);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) {
+            setStoredToken(null);
+            if (mountedRef.current) {
+              setUser(null);
+              setMyPredictions([]);
+            }
+          }
+        }
+      } else if (mountedRef.current) {
+        setMyPredictions([]);
       }
     } catch {
       // non-fatal
@@ -499,6 +515,13 @@ export function useMatchStore(matchId = 'demo') {
     void refreshLeaderboardAndPicks(Boolean(user));
   }, [user, refreshLeaderboardAndPicks]);
 
+  const dismissReconnectRecap = useCallback(() => setReconnectRecap(null), []);
+  const dismissLastResult = useCallback((text: string) => setDismissedResultText(text), []);
+  const refreshPredictions = useCallback(
+    () => refreshLeaderboardAndPicks(Boolean(user)),
+    [refreshLeaderboardAndPicks, user],
+  );
+
   return {
     match,
     scoreboard,
@@ -507,10 +530,10 @@ export function useMatchStore(matchId = 'demo') {
     errorMessage,
     loading,
     reconnectRecap,
-    dismissReconnectRecap: () => setReconnectRecap(null),
+    dismissReconnectRecap,
     lastPulse,
     dismissedResultText,
-    dismissLastResult: (text: string) => setDismissedResultText(text),
+    dismissLastResult,
     user,
     updateUserSession,
     leaderboardVersion,
@@ -520,7 +543,7 @@ export function useMatchStore(matchId = 'demo') {
     chatMessages,
     inningsSummaries,
     offlineSavedAt,
-    refreshPredictions: () => refreshLeaderboardAndPicks(Boolean(user)),
+    refreshPredictions,
     retryLoad,
   };
 }

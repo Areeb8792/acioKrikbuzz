@@ -33,6 +33,7 @@ interface PredictionsPanelProps {
     bucket: PredictionBucket;
   } | null;
   onClearPendingIntent?: () => void;
+  onAuthExpired?: () => void;
   onSubmitted: () => void;
 }
 
@@ -59,6 +60,7 @@ export function PredictionsPanel({
   onRequireAuth,
   pendingIntent,
   onClearPendingIntent,
+  onAuthExpired,
   onSubmitted,
 }: PredictionsPanelProps) {
   const target = match.nextPrediction;
@@ -127,6 +129,10 @@ export function PredictionsPanel({
       setSelectedBucket(null);
       onSubmitted();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onAuthExpired?.();
+        return;
+      }
       setFeedback({
         kind: 'err',
         text: err instanceof ApiError ? err.message : 'Unable to submit prediction',

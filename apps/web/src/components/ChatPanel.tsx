@@ -10,6 +10,7 @@ interface ChatPanelProps {
   onDraftChange: (val: string) => void;
   isOffline?: boolean;
   onRequireAuth: () => void;
+  onAuthExpired?: () => void;
 }
 
 export function ChatPanel({
@@ -20,6 +21,7 @@ export function ChatPanel({
   onDraftChange,
   isOffline = false,
   onRequireAuth,
+  onAuthExpired,
 }: ChatPanelProps) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +53,10 @@ export function ChatPanel({
       setRetryNonce(null);
     } catch (err) {
       if (err instanceof ApiError) {
+        if (err.status === 401) {
+          onAuthExpired?.();
+          return;
+        }
         if (err.status === 429) {
           setCooldownSec(10);
         }

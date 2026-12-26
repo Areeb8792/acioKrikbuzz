@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BallEvent, PredictionBucket } from '@krikbuzz/contracts';
 import { useMatchStore } from './state/useMatchStore.js';
 import { TopNav, type ActiveTab } from './components/TopNav.js';
@@ -62,6 +62,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('match');
   const [selectedBall, setSelectedBall] = useState<BallEvent | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
+  const [authContextMessage, setAuthContextMessage] = useState<string | null>(null);
   const [chatDraft, setChatDraft] = useState('');
   const [pendingPredictionIntent, setPendingPredictionIntent] = useState<{
     cycle: number;
@@ -74,6 +75,62 @@ export function App() {
   const [keyboardOpen, setKeyboardOpen] = useState(false);
 
   const instrumentRef = useRef<HTMLDivElement | null>(null);
+
+  const handleOpenAuth = useCallback(() => {
+    setAuthContextMessage(null);
+    setAuthOpen(true);
+  }, []);
+
+  const handleCloseAuth = useCallback(() => {
+    setAuthOpen(false);
+    setAuthContextMessage(null);
+  }, []);
+
+  const handleAuthSuccess = useCallback(
+    (nextUser: NonNullable<typeof user>, token: string) => {
+      updateUserSession(nextUser, token);
+      setAuthContextMessage(null);
+    },
+    [updateUserSession],
+  );
+
+  const handleLogout = useCallback(() => {
+    updateUserSession(null, null);
+    setPendingPredictionIntent(null);
+    setAuthContextMessage(null);
+  }, [updateUserSession]);
+
+  const handleAuthExpired = useCallback(() => {
+    updateUserSession(null, null);
+    setAuthContextMessage('Your session expired. Sign in again to continue.');
+    setAuthOpen(true);
+  }, [updateUserSession]);
+
+  const handleCloseBall = useCallback(() => setSelectedBall(null), []);
+  const handleClearPendingIntent = useCallback(() => setPendingPredictionIntent(null), []);
+  const handleSubmittedPrediction = useCallback(() => {
+    void refreshPredictions();
+  }, [refreshPredictions]);
+
+  const handleRequireAuthPrediction = useCallback(
+    (intent: { cycle: number; innings: number; over: number; bucket: PredictionBucket }) => {
+      setPendingPredictionIntent(intent);
+      setAuthContextMessage(
+        `Sign in or create an account to confirm your ${intent.bucket} pick for Over ${intent.over}.`,
+      );
+      setAuthOpen(true);
+    },
+    [],
+  );
+
+  const handleRequireAuthChat = useCallback(() => {
+    setAuthContextMessage(
+      chatDraft.trim()
+        ? 'Sign in or create an account to post your fan chat message.'
+        : 'Sign in or create an account to join fan chat.',
+    );
+    setAuthOpen(true);
+  }, [chatDraft]);
 
   useEffect(() => {
     const el = instrumentRef.current;
@@ -122,16 +179,18 @@ export function App() {
 
   const recentSix = balls.slice(-6);
   const lastBall = balls[balls.length - 1] ?? null;
+  const anyModalOpen = authOpen || Boolean(selectedBall);
 
   return (
     <div id="top">
+      <div inert={anyModalOpen} aria-hidden={anyModalOpen ? 'true' : undefined}>
       <TopNav
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         connectionStatus={connectionStatus}
         user={user}
-        onOpenAuth={() => setAuthOpen(true)}
-        onLogout={() => updateUserSession(null, null)}
+        onOpenAuth={handleOpenAuth}
+        onLogout={handleLogout}
       />
 
       {match && (
@@ -250,12 +309,10 @@ export function App() {
                       compact
                       isOffline={connectionStatus === 'offline'}
                       pendingIntent={pendingPredictionIntent}
-                      onClearPendingIntent={() => setPendingPredictionIntent(null)}
-                      onRequireAuth={(intent) => {
-                        setPendingPredictionIntent(intent);
-                        setAuthOpen(true);
-                      }}
-                      onSubmitted={() => void refreshPredictions()}
+                      onClearPendingIntent={handleClearPendingIntent}
+                      onRequireAuth={handleRequireAuthPrediction}
+                      onAuthExpired={handleAuthExpired}
+                      onSubmitted={handleSubmittedPrediction}
                     />
 
                     <AskPanel
@@ -271,7 +328,8 @@ export function App() {
                       draft={chatDraft}
                       onDraftChange={setChatDraft}
                       isOffline={connectionStatus === 'offline'}
-                      onRequireAuth={() => setAuthOpen(true)}
+                      onRequireAuth={handleRequireAuthChat}
+                      onAuthExpired={handleAuthExpired}
                     />
                   </aside>
                 </div>
@@ -313,12 +371,10 @@ export function App() {
                 myPredictions={myPredictions}
                 isOffline={connectionStatus === 'offline'}
                 pendingIntent={pendingPredictionIntent}
-                onClearPendingIntent={() => setPendingPredictionIntent(null)}
-                onRequireAuth={(intent) => {
-                  setPendingPredictionIntent(intent);
-                  setAuthOpen(true);
-                }}
-                onSubmitted={() => void refreshPredictions()}
+                onClearPendingIntent={handleClearPendingIntent}
+                onRequireAuth={handleRequireAuthPrediction}
+                onAuthExpired={handleAuthExpired}
+                onSubmitted={handleSubmittedPrediction}
               />
             )}
 
@@ -330,7 +386,8 @@ export function App() {
                 draft={chatDraft}
                 onDraftChange={setChatDraft}
                 isOffline={connectionStatus === 'offline'}
-                onRequireAuth={() => setAuthOpen(true)}
+                onRequireAuth={handleRequireAuthChat}
+                onAuthExpired={handleAuthExpired}
               />
             )}
 
@@ -371,12 +428,14 @@ export function App() {
           </button>
         ))}
       </nav>
+      </div>
 
-      <BallReceiptModal ball={selectedBall} onClose={() => setSelectedBall(null)} />
+      <BallReceiptModal ball={selectedBall} onClose={handleCloseBall} />
       <AuthModal
         open={authOpen}
-        onClose={() => setAuthOpen(false)}
-        onSuccess={(u, token) => updateUserSession(u, token)}
+        contextMessage={authContextMessage}
+        onClose={handleCloseAuth}
+        onSuccess={handleAuthSuccess}
       />
     </div>
   );
