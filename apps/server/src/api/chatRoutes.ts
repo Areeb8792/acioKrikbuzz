@@ -41,6 +41,19 @@ export class RollingRateLimiter {
   }
 }
 
+async function matchRoomExists(pool: Pool, matchId: string): Promise<boolean> {
+  const res = await pool.query(
+    `SELECT 1 FROM matches WHERE id = $1
+     UNION ALL
+     SELECT 1 FROM external_matches WHERE id = $1
+     UNION ALL
+     SELECT 1 FROM match_broadcasts WHERE id = $1 OR external_match_id = $1
+     LIMIT 1`,
+    [matchId],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
 export function createChatRouter(
   pool: Pool,
   auth: ReturnType<typeof createAuthMiddleware>,
@@ -53,8 +66,7 @@ export function createChatRouter(
 
   router.get('/:id/chat', async (req, res) => {
     const matchId = String(req.params.id ?? '');
-    const matchExists = await pool.query('SELECT 1 FROM matches WHERE id = $1', [matchId]);
-    if (matchExists.rowCount === 0) {
+    if (!(await matchRoomExists(pool, matchId))) {
       res.status(404).json({ error: `Match ${matchId} not found` });
       return;
     }
@@ -100,8 +112,7 @@ export function createChatRouter(
       return;
     }
 
-    const matchExists = await pool.query('SELECT 1 FROM matches WHERE id = $1', [matchId]);
-    if (matchExists.rowCount === 0) {
+    if (!(await matchRoomExists(pool, matchId))) {
       res.status(404).json({ error: `Match ${matchId} not found` });
       return;
     }

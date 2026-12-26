@@ -54,7 +54,41 @@ export class GroundedAskService {
       scoreboard_json: MatchReducerState;
     }>('SELECT scoreboard_json FROM matches WHERE id = $1', [matchId]);
     const preRow = preMatchRes.rows[0];
-    if (!preRow) return null;
+    if (!preRow) {
+      const extRes = await this.pool.query<{
+        title: string;
+        status_state: string;
+        status_text: string;
+        venue: string | null;
+        score_json: Array<{ inning: string; runs: number; wickets: number; overs: number }>;
+        fetched_at: Date;
+      }>(
+        `SELECT title, status_state, status_text, venue, score_json, fetched_at
+         FROM external_matches WHERE id = $1`,
+        [matchId],
+      );
+      const ext = extRes.rows[0];
+      if (!ext) return null;
+
+      const lowerQ = question.toLowerCase();
+      const scoreSummary =
+        Array.isArray(ext.score_json) && ext.score_json.length > 0
+          ? ext.score_json.map((s) => `${s.inning}: ${s.runs}/${s.wickets} (${s.overs} ov)`).join(' | ')
+          : 'No innings score recorded yet.';
+
+      if (lowerQ.includes('score') || lowerQ.includes('status') || lowerQ.includes('venue') || lowerQ.includes('summary')) {
+        return {
+          answer: `[External Delayed Snapshot · ${ext.title}] ${scoreSummary} · Status: ${ext.status_text}${ext.venue ? ` · Venue: ${ext.venue}` : ''} (Snapshot fetched ${ext.fetched_at.toISOString()}).`,
+          citations: [],
+          grounded: true,
+        };
+      }
+      return {
+        answer: `External match "${ext.title}" uses delayed provider score snapshots (${scoreSummary}) without delivery-by-delivery ball records, so player/over/partnership Ask queries are unavailable for this feed.`,
+        citations: [],
+        grounded: false,
+      };
+    }
 
     const preState = preRow.scoreboard_json;
     const knownPlayers = Array.from(

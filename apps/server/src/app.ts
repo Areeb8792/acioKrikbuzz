@@ -12,6 +12,12 @@ import { createChatRouter } from './api/chatRoutes.js';
 import { createAskRouter } from './api/askRoutes.js';
 import { createExternalRouter } from './api/externalRoutes.js';
 import { createPushRouter } from './api/pushRoutes.js';
+import {
+  createAdminBroadcastRouter,
+  createBroadcastRouter,
+  createPreferencesRouter,
+} from './api/broadcastRoutes.js';
+import { BroadcastService } from './broadcast/provider.js';
 import { CricketDataProvider, ExternalMatchService } from './cricket/externalProvider.js';
 import { WebPushService } from './push/pushService.js';
 import type { EventBus } from './realtime/redisBus.js';
@@ -30,6 +36,7 @@ export interface AppDependencies {
   onBroadcastChat?: (event: ChatEvent) => void;
   externalService?: ExternalMatchService;
   pushService?: WebPushService;
+  broadcastService?: BroadcastService;
   eventBus?: EventBus | null;
 }
 
@@ -58,6 +65,7 @@ export function createApp({
   onBroadcastChat,
   externalService,
   pushService,
+  broadcastService,
   eventBus,
 }: AppDependencies): Express {
   const app = express();
@@ -70,7 +78,7 @@ export function createApp({
     res.setHeader('Permissions-Policy', 'camera=(), geolocation=()');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://players.brightcove.net; connect-src 'self' ws: wss:; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'",
     );
     if (req.secure) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -93,6 +101,7 @@ export function createApp({
       privateKey: config.vapidPrivateKey,
       subject: config.vapidSubject,
     });
+  const broadcastSvc = broadcastService ?? new BroadcastService(pool);
 
   app.get('/api/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
@@ -142,6 +151,9 @@ export function createApp({
   app.use('/api/matches', createAskRouter(askService));
   app.use('/api/external', createExternalRouter(extService));
   app.use('/api/push', createPushRouter(pushSvc, auth));
+  app.use('/api/broadcasts', createBroadcastRouter(broadcastSvc));
+  app.use('/api/admin/broadcasts', createAdminBroadcastRouter(broadcastSvc, auth));
+  app.use('/api/preferences', createPreferencesRouter(broadcastSvc, auth));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found' });

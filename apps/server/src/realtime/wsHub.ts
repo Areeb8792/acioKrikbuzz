@@ -219,9 +219,20 @@ export class WsHub {
       'SELECT last_seq FROM matches WHERE id = $1',
       [matchId],
     );
+    let isExternalRoom = false;
     if (matchExists.rowCount === 0) {
-      ws.close(4004, `Match ${matchId} not found`);
-      return;
+      const extRoom = await this.pool.query(
+        `SELECT 1 FROM external_matches WHERE id = $1
+         UNION ALL
+         SELECT 1 FROM match_broadcasts WHERE id = $1 OR external_match_id = $1
+         LIMIT 1`,
+        [matchId],
+      );
+      if ((extRoom.rowCount ?? 0) === 0) {
+        ws.close(4004, `Match ${matchId} not found`);
+        return;
+      }
+      isExternalRoom = true;
     }
 
     // Step 1: Register subscriber in replay mode BEFORE reading authoritative high-water mark H
@@ -262,11 +273,14 @@ export class WsHub {
 
     try {
       // Step 2: Read durable high-water mark H after registering subscriber
-      const hRes = await this.pool.query<{ last_seq: number }>(
-        'SELECT last_seq FROM matches WHERE id = $1',
-        [matchId],
-      );
-      const highWaterMark = Number(hRes.rows[0]?.last_seq ?? 0);
+      let highWaterMark = 0;
+      if (!isExternalRoom) {
+        const hRes = await this.pool.query<{ last_seq: number }>(
+          'SELECT last_seq FROM matches WHERE id = $1',
+          [matchId],
+        );
+        highWaterMark = Number(hRes.rows[0]?.last_seq ?? 0);
+      }
 
       if (since > highWaterMark) {
         // Stale/ahead cursor from future or reset state — ask client to resync snapshot
