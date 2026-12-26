@@ -121,7 +121,14 @@ export function ScorecardView({ scoreboard }: ScorecardViewProps) {
                   const sr = b.balls > 0 ? ((b.runs * 100) / b.balls).toFixed(1) : '—';
                   return (
                     <tr key={b.name}>
-                      <td>{b.name}</td>
+                      <td>
+                        {b.name}
+                        {b.runs >= 100 ? (
+                          <span className="milestone-pill">100</span>
+                        ) : b.runs >= 50 ? (
+                          <span className="milestone-pill">50</span>
+                        ) : null}
+                      </td>
                       <td style={{ textAlign: 'left', fontFamily: 'var(--font-body)', color: 'var(--secondary)' }}>
                         {status}
                       </td>

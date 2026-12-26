@@ -143,7 +143,7 @@ export function AskPanel({ matchId, balls, onInspectBall }: AskPanelProps) {
           maxLength={300}
           disabled={loading}
         />
-        {SpeechRecCtor && (
+        {SpeechRecCtor ? (
           <button
             type="button"
             className="btn-tactile"
@@ -154,6 +154,10 @@ export function AskPanel({ matchId, balls, onInspectBall }: AskPanelProps) {
           >
             {listening ? 'Stop' : 'Mic'}
           </button>
+        ) : (
+          <span className="sr-only" data-testid="voice-unsupported">
+            Voice input unavailable in this browser; use text question input.
+          </span>
         )}
         <button
           type="submit"

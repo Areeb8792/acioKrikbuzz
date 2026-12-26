@@ -1,6 +1,6 @@
 /* global self, caches, fetch, Response, URL */
-const CACHE_NAME = 'krikbuzz-shell-v2';
-const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'krikbuzz-shell-v3';
+const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
 
 async function cacheShellAndAssets(cache) {
   await cache.addAll(SHELL_ASSETS);
@@ -73,17 +73,55 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets (/assets/*, fonts, css, svg): cache-first with background capture
+  // Static assets (/assets/*, fonts, css, svg, png): cache-first with background capture
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
       return fetch(req).then((res) => {
-        if (res.ok) {
+        if (res.ok && res.type === 'basic') {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
         }
         return res;
       });
+    }),
+  );
+});
+
+self.addEventListener('push', (event) => {
+  if (!event.data) return;
+  let payload = {};
+  try {
+    payload = event.data.json();
+  } catch {
+    payload = { title: 'Krikbuzz Live', body: event.data.text() };
+  }
+  const title = typeof payload.title === 'string' ? payload.title : 'Krikbuzz Match Alert';
+  const options = {
+    body: typeof payload.body === 'string' ? payload.body : 'Live match update available.',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag: typeof payload.tag === 'string' ? payload.tag : 'krikbuzz-match',
+    renotify: false,
+    data: { url: typeof payload.url === 'string' ? payload.url : '/#top' },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ('focus' in client) {
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
     }),
   );
 });

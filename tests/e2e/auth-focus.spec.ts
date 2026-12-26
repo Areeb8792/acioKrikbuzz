@@ -100,7 +100,7 @@ test.describe('P0 Auth Focus Stability, Persistence, & Intent Preservation (Chro
 
     try {
       await page.goto(baseUrl, { waitUntil: 'networkidle' });
-      await expect(page.locator('text=KRIKBUZZ')).toBeVisible();
+      await expect(page.locator('.brand-wordmark')).toBeVisible();
 
       const uniqueEmail = `${browserName}-${viewport.width}-${Date.now()}@example.com`;
       const signInTrigger = page.getByRole('button', { name: 'Sign in', exact: true }).first();

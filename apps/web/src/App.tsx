@@ -13,6 +13,8 @@ import { PredictionsPanel } from './components/PredictionsPanel.js';
 import { ChatPanel } from './components/ChatPanel.js';
 import { AskPanel } from './components/AskPanel.js';
 import { AuthModal } from './components/AuthModal.js';
+import { MatchesDiscoveryView } from './components/MatchesDiscoveryView.js';
+import { PushAlertsControl } from './components/PushAlertsControl.js';
 
 function playSoftInstrumentClick(isWicket: boolean, isBoundary: boolean) {
   try {
@@ -240,10 +242,13 @@ export function App() {
         )}
 
         {loading || !match || !scoreboard ? (
-          <div className="panel" aria-busy="true" aria-label="Loading live match">
+          <div className="panel" aria-busy="true" aria-label="Loading live match" style={{ display: 'grid', gap: 10 }}>
             <p style={{ color: 'var(--secondary)', margin: 0 }}>
               Calibrating Krikbuzz Match Instrument…
             </p>
+            <div className="skeleton-line" style={{ width: '62%' }} />
+            <div className="skeleton-line" style={{ width: '88%' }} />
+            <div className="skeleton-line" style={{ width: '44%' }} />
           </div>
         ) : (
           <>
@@ -283,6 +288,7 @@ export function App() {
               <>
                 <LivePlayersPanel
                   scoreboard={scoreboard}
+                  balls={balls}
                   onOpenScorecard={() => setActiveTab('scorecard')}
                 />
 
@@ -331,6 +337,8 @@ export function App() {
                       onRequireAuth={handleRequireAuthChat}
                       onAuthExpired={handleAuthExpired}
                     />
+
+                    <PushAlertsControl matchId={match.id} />
                   </aside>
                 </div>
 
@@ -398,6 +406,15 @@ export function App() {
                 onInspectBall={setSelectedBall}
               />
             )}
+
+            {activeTab === 'matches' && (
+              <MatchesDiscoveryView
+                demoMatch={match}
+                demoRuns={scoreboard.inningsState.runs}
+                demoWickets={scoreboard.inningsState.wickets}
+                onSelectDemo={() => setActiveTab('match')}
+              />
+            )}
           </>
         )}
       </main>
@@ -414,6 +431,7 @@ export function App() {
             { id: 'predictions', label: 'Predict' },
             { id: 'chat', label: 'Chat' },
             { id: 'ask', label: 'Ask' },
+            { id: 'matches', label: 'Matches' },
           ] as const
         ).map((item) => (
           <button

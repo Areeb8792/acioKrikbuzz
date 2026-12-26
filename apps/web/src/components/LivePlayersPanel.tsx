@@ -1,16 +1,32 @@
-import { formatOvers } from '@krikbuzz/contracts';
+import { formatOvers, type BallEvent } from '@krikbuzz/contracts';
 import type { MatchReducerState } from '../transport/types.js';
 
 interface LivePlayersPanelProps {
   scoreboard: MatchReducerState;
+  balls?: BallEvent[];
   onOpenScorecard: () => void;
 }
 
-export function LivePlayersPanel({ scoreboard, onOpenScorecard }: LivePlayersPanelProps) {
+export function LivePlayersPanel({ scoreboard, balls = [], onOpenScorecard }: LivePlayersPanelProps) {
   const inn = scoreboard.inningsState;
   const striker = inn.batters[inn.strikerIndex];
   const nonStriker = inn.batters[inn.nonStrikerIndex];
   const activeBatters = [striker, nonStriker].filter((b): b is NonNullable<typeof b> => Boolean(b));
+
+  const currentInningsBalls = balls.filter(
+    (b) => b.cycle === scoreboard.cycle && b.innings === scoreboard.innings,
+  );
+  let lastWicketIdx = -1;
+  for (let i = currentInningsBalls.length - 1; i >= 0; i -= 1) {
+    if (currentInningsBalls[i]!.wicket) {
+      lastWicketIdx = i;
+      break;
+    }
+  }
+  const standBalls = currentInningsBalls.slice(lastWicketIdx + 1);
+  const standRuns = standBalls.reduce((acc, b) => acc + b.runs, 0);
+  const standLegal = standBalls.filter((b) => b.extrasType !== 'wide' && b.extrasType !== 'noball').length;
+  const standPartial = inn.wickets > 0 && lastWicketIdx === -1 && currentInningsBalls.length > 0;
 
   const currentBowler = inn.bowlers[inn.bowlerIndex];
   const recentBowlers = inn.bowlers
@@ -21,7 +37,14 @@ export function LivePlayersPanel({ scoreboard, onOpenScorecard }: LivePlayersPan
     <section className="players-grid" aria-label="Active batters and bowlers">
       <div className="panel">
         <div className="panel-header">
-          <h2 className="panel-title">Batters</h2>
+          <div>
+            <h2 className="panel-title">Batters</h2>
+            {standBalls.length > 0 && (
+              <div className="tabular" style={{ fontSize: '0.76rem', color: 'var(--secondary)', marginTop: 2 }}>
+                Partnership: <strong style={{ color: 'var(--amber)' }}>{standPartial ? `${standRuns}+` : standRuns}</strong> ({standLegal}b)
+              </div>
+            )}
+          </div>
           <button
             type="button"
             className="btn-tactile btn-compact"
@@ -53,6 +76,11 @@ export function LivePlayersPanel({ scoreboard, onOpenScorecard }: LivePlayersPan
                         *
                       </span>
                     )}
+                    {b.runs >= 100 ? (
+                      <span className="milestone-pill">100</span>
+                    ) : b.runs >= 50 ? (
+                      <span className="milestone-pill">50</span>
+                    ) : null}
                   </td>
                   <td>{b.runs}</td>
                   <td>{b.balls}</td>

@@ -196,6 +196,85 @@ export function fetchInningsSummaries(matchId = 'demo'): Promise<{
   return requestJson(`/api/matches/${encodeURIComponent(matchId)}/summaries`);
 }
 
+export interface ExternalScoreInnings {
+  inning: string;
+  runs: number;
+  wickets: number;
+  overs: number;
+}
+
+export interface ExternalMatchSummary {
+  id: string;
+  provider: string;
+  externalId: string;
+  title: string;
+  series: string | null;
+  matchType: string;
+  statusState: 'live' | 'scheduled' | 'completed' | 'delayed' | 'stale';
+  statusText: string;
+  venue: string | null;
+  startTime: string | null;
+  teams: string[];
+  score: ExternalScoreInnings[];
+  sourceUpdatedAt: string | null;
+  fetchedAt: string;
+}
+
+export interface ExternalMatchesResponse {
+  configured: boolean;
+  provider: string;
+  quotaUsedToday: number;
+  quotaLimit: number;
+  cacheTtlSec: number;
+  lastError: string | null;
+  matches: ExternalMatchSummary[];
+}
+
+export function fetchExternalMatches(filters: { status?: string; q?: string } = {}): Promise<ExternalMatchesResponse> {
+  const qs = new URLSearchParams();
+  if (filters.status && filters.status !== 'all') qs.set('status', filters.status);
+  if (filters.q && filters.q.trim()) qs.set('q', filters.q.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson<ExternalMatchesResponse>(`/api/external/matches${suffix}`);
+}
+
+export function fetchPushVapidKey(): Promise<{ publicKey: string; enabled: boolean }> {
+  return requestJson('/api/push/vapid-key');
+}
+
+export function fetchPushStatus(endpoint?: string): Promise<{
+  subscribed: boolean;
+  notifyWickets: boolean;
+  notifyInnings: boolean;
+  totalSubscribers: number;
+}> {
+  const qs = endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : '';
+  return requestJson(`/api/push/status${qs}`);
+}
+
+export function subscribePush(payload: {
+  clientId: string;
+  matchId: string;
+  notifyWickets: boolean;
+  notifyInnings: boolean;
+  subscription: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+  };
+}): Promise<{ subscribed: boolean }> {
+  return requestJson('/api/push/subscribe', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function unsubscribePush(endpoint: string): Promise<{ removed: boolean }> {
+  return requestJson('/api/push/subscribe', {
+    method: 'DELETE',
+    body: JSON.stringify({ endpoint }),
+  });
+}
+
 export function buildWsUrl(matchId: string, sinceSeq: number): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${sinceSeq}`;

@@ -1076,6 +1076,24 @@
   .workspace-split {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .topbar-inner {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .sim-tag {
+    display: none;
+  }
+
+  .nav-tab {
+    padding: 8px 9px;
+    font-size: 0.84rem;
+  }
+
+  .brand-live-pill {
+    display: none;
+  }
 }
 
 /* Mobile (360px - 767px) */
@@ -1216,7 +1234,7 @@
     bottom: 0;
     z-index: 45;
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     min-height: calc(52px + env(safe-area-inset-bottom));
     padding-bottom: env(safe-area-inset-bottom);
     background: rgba(16, 18, 22, 0.98);
@@ -1286,4 +1304,73 @@
     flex-wrap: wrap;
     justify-content: center;
   }
+}
+
+/* Discovery, Milestones, and Loading Skeletons */
+.discovery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.ext-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-family: var(--font-display);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ext-badge--simulated {
+  color: var(--brass-edge);
+  background: rgba(196, 154, 82, 0.14);
+  border: 1px solid rgba(196, 154, 82, 0.45);
+}
+
+.ext-badge--live {
+  color: #ffc5c0;
+  background: rgba(139, 44, 44, 0.45);
+  border: 1px solid rgba(226, 91, 84, 0.6);
+}
+
+.ext-badge--delayed,
+.ext-badge--stale {
+  color: var(--amber);
+  background: rgba(180, 120, 40, 0.22);
+  border: 1px solid rgba(196, 154, 82, 0.4);
+}
+
+.ext-badge--scheduled,
+.ext-badge--completed {
+  color: var(--secondary);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.milestone-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #16181c;
+  background: var(--brass-edge);
+}
+
+.skeleton-line {
+  height: 14px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, rgba(255,255,255,0.05) 25%, rgba(196,154,82,0.12) 50%, rgba(255,255,255,0.05) 75%);
+  background-size: 200% 100%;
+  animation: krikbuzz-shimmer 1.6s infinite linear;
+}
+
+@keyframes krikbuzz-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
 }
