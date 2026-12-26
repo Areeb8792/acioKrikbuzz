@@ -27,7 +27,7 @@ export function MatchesDiscoveryView({
   demoWickets,
   onSelectDemo,
 }: MatchesDiscoveryViewProps) {
-  const [statusFilter, setStatusFilter] = useState<'all' | 'live' | 'scheduled' | 'completed'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'live' | 'scheduled' | 'completed' | 'delayed'>('all');
   const [query, setQuery] = useState('');
   const [data, setData] = useState<ExternalMatchesResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -91,7 +91,7 @@ export function MatchesDiscoveryView({
       {/* Real-World Cricket Provider Controls */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
         <div className="filter-group" role="group" aria-label="Filter real matches by status">
-          {(['all', 'live', 'scheduled', 'completed'] as const).map((st) => (
+          {(['all', 'live', 'scheduled', 'completed', 'delayed'] as const).map((st) => (
             <button
               key={st}
               type="button"
@@ -99,7 +99,11 @@ export function MatchesDiscoveryView({
               aria-pressed={statusFilter === st}
               onClick={() => setStatusFilter(st)}
             >
-              {st === 'all' ? 'All Fixtures' : st === 'scheduled' ? 'Upcoming' : st.charAt(0).toUpperCase() + st.slice(1)}
+              {st === 'all'
+                ? 'All Fixtures'
+                : st === 'scheduled'
+                  ? 'Upcoming'
+                  : st.charAt(0).toUpperCase() + st.slice(1)}
             </button>
           ))}
         </div>
@@ -124,9 +128,28 @@ export function MatchesDiscoveryView({
       )}
 
       {data && data.configured && (
-        <div style={{ marginBottom: 12, fontSize: '0.78rem', color: 'var(--muted)' }}>
-          Provider: <strong style={{ color: 'var(--secondary)' }}>{data.provider}</strong> · Snapshot cache TTL {Math.round(data.cacheTtlSec / 60)}m · Daily API budget {data.quotaUsedToday}/{data.quotaLimit} hits
-          {data.lastError ? ` · Notice: ${data.lastError}` : ''}
+        <div
+          className="receipt-cell"
+          style={{ marginBottom: 12, padding: '8px 12px', fontSize: '0.78rem', color: 'var(--secondary)' }}
+        >
+          <div>
+            Provider: <strong style={{ color: 'var(--ivory)' }}>{data.provider}</strong> · Adaptive cache window{' '}
+            <strong className="tabular">{Math.max(1, Math.round(data.cacheTtlSec / 60))}m</strong> · Daily API budget{' '}
+            <strong className="tabular">
+              {data.quotaUsedToday}/{data.quotaLimit}
+            </strong>{' '}
+            hits
+            {data.nextRefreshAt
+              ? ` · Next refresh after ${new Date(data.nextRefreshAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+              : data.quotaExhausted
+                ? ' · Daily safety cap reached (serving cached snapshots until UTC reset)'
+                : ''}
+          </div>
+          <div style={{ marginTop: 3, color: 'var(--muted)' }}>
+            {data.snapshotNotice ??
+              'Delayed snapshot feed — does not stream instantaneous ball-by-ball telemetry.'}
+            {data.lastError ? ` · Notice: ${data.lastError}` : ''}
+          </div>
         </div>
       )}
 

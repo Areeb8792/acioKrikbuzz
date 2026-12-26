@@ -10,6 +10,7 @@ import { createPool, waitForDatabase } from '../../apps/server/src/db/pool.js';
 import { runMigrations } from '../../apps/server/src/db/migrate.js';
 import { DEMO_MATCH_ID, ensureDemoMatchSeeded } from '../../apps/server/src/db/seed.js';
 import {
+  computeAdaptiveCacheTtlMs,
   ExternalMatchService,
   type ExternalCricketProvider,
   type NormalizedExternalMatch,
@@ -114,6 +115,14 @@ describe.skipIf(!hasDb)('P1: External Cricket API, Web Push VAPID, and G1 Multi-
     expect(first.matches).toHaveLength(1);
     expect(second.matches[0]?.id).toBe('ext-cd-m1');
     expect(first.quotaUsedToday).toBe(1);
+    expect(first.snapshotNotice).toContain('80 hits/day');
+
+    // Verify adaptive polling tiers preserve daily safety budget
+    expect(computeAdaptiveCacheTtlMs(10, 80, true)).toBeLessThanOrEqual(300_000);
+    expect(computeAdaptiveCacheTtlMs(10, 80, true)).toBeGreaterThanOrEqual(120_000);
+    expect(computeAdaptiveCacheTtlMs(10, 80, false)).toBe(1_200_000);
+    expect(computeAdaptiveCacheTtlMs(65, 80, true)).toBe(1_800_000);
+    expect(computeAdaptiveCacheTtlMs(80, 80, true)).toBe(3_600_000);
 
     // Demo match remains unaffected in core matches table
     const demoRow = await pool.query(`SELECT id FROM matches WHERE id = $1`, [DEMO_MATCH_ID]);

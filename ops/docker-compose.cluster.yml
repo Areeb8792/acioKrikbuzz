@@ -1,4 +1,4 @@
-name: krikbuzz-cluster
+name: krikbuzz-prod
 
 services:
   postgres:

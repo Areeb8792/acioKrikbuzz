@@ -225,7 +225,10 @@ export interface ExternalMatchesResponse {
   provider: string;
   quotaUsedToday: number;
   quotaLimit: number;
+  quotaExhausted?: boolean;
   cacheTtlSec: number;
+  nextRefreshAt?: string | null;
+  snapshotNotice?: string;
   lastError: string | null;
   matches: ExternalMatchSummary[];
 }
