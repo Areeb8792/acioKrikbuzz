@@ -1,12 +1,35 @@
 /* global self, caches, fetch, Response, URL */
-const CACHE_NAME = 'krikbuzz-shell-v1';
+const CACHE_NAME = 'krikbuzz-shell-v2';
 const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/icon.svg'];
+
+async function cacheShellAndAssets(cache) {
+  await cache.addAll(SHELL_ASSETS);
+  try {
+    const res = await fetch('/');
+    if (res.ok) {
+      const html = await res.clone().text();
+      await cache.put('/', res);
+      const assetUrls = new Set();
+      const matches = html.matchAll(/(?:src|href)=["'](\/assets\/[^"']+)["']/g);
+      for (const m of matches) {
+        if (m[1]) assetUrls.add(m[1]);
+      }
+      if (assetUrls.size > 0) {
+        await Promise.all(
+          Array.from(assetUrls).map((u) => cache.add(u).catch(() => {})),
+        );
+      }
+    }
+  } catch {
+    // Ignore transient shell discovery failure; runtime fetch caches assets opportunistically
+  }
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then((cache) => cacheShellAndAssets(cache))
       .then(() => self.skipWaiting()),
   );
 });
@@ -45,12 +68,12 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match('/') .then((r) => r || Response.error())),
+        .catch(() => caches.match('/').then((r) => r || Response.error())),
     );
     return;
   }
 
-  // Static assets (/assets/*, fonts, css, svg): cache-first with background refresh
+  // Static assets (/assets/*, fonts, css, svg): cache-first with background capture
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;

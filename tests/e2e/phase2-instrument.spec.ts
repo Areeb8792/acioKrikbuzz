@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
 import dotenv from 'dotenv';
-import { createPool } from '../../apps/server/src/db/pool.js';
+import { createPool, waitForDatabase } from '../../apps/server/src/db/pool.js';
 import { runMigrations } from '../../apps/server/src/db/migrate.js';
 import { DEMO_MATCH_ID, ensureDemoMatchSeeded } from '../../apps/server/src/db/seed.js';
 import { createApp } from '../../apps/server/src/app.js';
@@ -26,6 +26,7 @@ test.describe('Phase 2 Live Match Instrument E2E', () => {
   test.beforeAll(async () => {
     if (!testDbUrl) throw new Error('TEST_DATABASE_URL required');
     pool = createPool(testDbUrl);
+    await waitForDatabase(pool);
     await runMigrations(pool);
     await pool.query('TRUNCATE users, matches CASCADE');
     await ensureDemoMatchSeeded(pool);
@@ -85,7 +86,9 @@ test.describe('Phase 2 Live Match Instrument E2E', () => {
   test.afterAll(async () => {
     await simulator?.stop();
     await wsHub?.close();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (server) {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
     await pool?.end();
   });
 

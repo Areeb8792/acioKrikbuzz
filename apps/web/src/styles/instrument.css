@@ -888,12 +888,14 @@
 }
 
 .feed-copy {
+  display: block;
   font-size: 0.875rem;
   color: var(--ivory);
   line-height: 1.4;
 }
 
 .feed-meta {
+  display: block;
   margin-top: 4px;
   font-family: var(--font-mono);
   font-size: 0.72rem;
