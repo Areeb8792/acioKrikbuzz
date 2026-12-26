@@ -1,0 +1,41 @@
+{
+  "name": "krikbuzz-live",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c yellow,cyan \"npm run dev --workspace=@krikbuzz/server\" \"npm run dev --workspace=@krikbuzz/web\"",
+    "build": "npm run build --workspace=@krikbuzz/contracts && npm run build --workspace=@krikbuzz/server && npm run build --workspace=@krikbuzz/web",
+    "start": "npm run start --workspace=@krikbuzz/server",
+    "typecheck": "npm run typecheck --workspace=@krikbuzz/contracts && npm run typecheck --workspace=@krikbuzz/server && npm run typecheck --workspace=@krikbuzz/web",
+    "lint": "eslint --no-error-on-unmatched-pattern packages apps tests",
+    "db:migrate": "npm run db:migrate --workspace=@krikbuzz/server",
+    "db:migrate:test": "npm run db:migrate:test --workspace=@krikbuzz/server",
+    "db:seed": "npm run db:seed --workspace=@krikbuzz/server",
+    "db:bootstrap-admin": "npm run db:bootstrap-admin --workspace=@krikbuzz/server",
+    "test:unit": "vitest run tests/unit",
+    "test:contract": "vitest run tests/contract",
+    "test:integration": "vitest run tests/integration",
+    "test:ai-live": "vitest run tests/ai",
+    "test:ws50": "tsx tests/load/ws50.ts",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "@playwright/test": "^1.57.0",
+    "@types/node": "^24.10.1",
+    "concurrently": "^9.2.1",
+    "eslint": "^9.39.1",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.49.0",
+    "vitest": "^4.0.15"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build artifacts
+dist/
+build/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.local
+.env.test
+.env.*.local
+*.pem
+*.key
+
+# Logs & runtime
+logs/
+*.log
+npm-debug.log*
+.DS_Store
+
+# Test & coverage outputs
+coverage/
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+docs/evidence/*.local.*
+
+# IDE
+.vscode/*
+!.vscode/extensions.json
+.idea/
