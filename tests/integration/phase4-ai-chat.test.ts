@@ -274,5 +274,21 @@ describe.skipIf(!canRunDbTests)('Phase 4 AI Commentary, Grounded Ask & Fan Chat 
     const sum2 = await generateGroundedInningsSummary(pool, DEMO_MATCH_ID, 1, 1);
     expect(sum1?.highlights).toHaveLength(3);
     expect(sum2?.highlights).toEqual(sum1?.highlights);
+
+    // 4. Quota exhaustion (429) triggers worker cooldown without dropping or faking AI jobs
+    await simulator.stepOnce({ kind: 'run', batRuns: 1 });
+    const origGenerate = fakeProvider.generateCommentary.bind(fakeProvider);
+    fakeProvider.generateCommentary = async () => {
+      throw new Error('Gemini HTTP 429: Resource exhausted');
+    };
+    const drainedOn429 = await worker.processNextBatch(1);
+    expect(drainedOn429).toBe(0);
+    expect(worker.metrics.quotaBackoffs).toBeGreaterThanOrEqual(1);
+    expect(worker.metrics.cooldownUntil).not.toBeNull();
+    const pendingJobs = await pool.query<{ state: string }>(
+      `SELECT state FROM ai_jobs WHERE match_id = 'demo' AND seq = 7 AND task = 'commentary'`,
+    );
+    expect(pendingJobs.rows[0]?.state).toBe('pending');
+    fakeProvider.generateCommentary = origGenerate;
   }, 35000);
 });

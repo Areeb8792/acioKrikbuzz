@@ -50,15 +50,34 @@ export interface LlmResult<T> {
   outputTokens?: number | undefined;
 }
 
+export interface InningsSummaryFacts {
+  matchId: string;
+  cycle: number;
+  innings: 1 | 2;
+  battingCode: string;
+  runs: number;
+  wickets: number;
+  overs: string;
+  topBatter: { name: string; runs: number; balls: number } | null;
+  topBowler: { name: string; wickets: number; runs: number } | null;
+  bestOver: { overNo: number; runs: number; wickets: number } | null;
+}
+
 export interface LlmProvider {
   readonly name: string;
   isConfigured(): boolean;
   generateCommentary(facts: BallCommentaryFacts): Promise<LlmResult<string>>;
+  generateCommentaryBatch?(
+    items: BallCommentaryFacts[],
+  ): Promise<LlmResult<Array<{ seq: number; text: string }>>>;
   moderateChat(text: string): Promise<LlmResult<{ decision: 'allow' | 'block'; reason: string }>>;
   classifyAskIntent(
     question: string,
     knownPlayers: string[],
   ): Promise<LlmResult<AskIntentClassification>>;
+  generateInningsHighlights?(
+    facts: InningsSummaryFacts,
+  ): Promise<LlmResult<string[]>>;
 }
 
 interface GeminiApiResponse {
@@ -87,70 +106,158 @@ export class GeminiProvider implements LlmProvider {
     return Boolean(this.apiKey && !this.apiKey.includes('replace-with'));
   }
 
+  private fallbackModelFor(model: string): string | null {
+    if (model === 'gemini-3.5-flash-lite') return 'gemini-3.1-flash-lite';
+    if (model === 'gemini-3.8-flash') return 'gemini-3.6-flash';
+    return null;
+  }
+
   private async callGemini(
     model: string,
     systemInstruction: string,
     userPrompt: string,
     jsonSchema?: Record<string, unknown>,
-  ): Promise<{ text: string; promptTokens?: number | undefined; outputTokens?: number | undefined }> {
+  ): Promise<{ text: string; promptTokens?: number | undefined; outputTokens?: number | undefined; actualModel: string }> {
     if (!this.isConfigured()) {
       throw new ProviderUnavailableError('LLM_API_KEY is not configured');
     }
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
-    const generationConfig: Record<string, unknown> = {
-      temperature: 0.2,
-      maxOutputTokens: 160,
-    };
-    if (jsonSchema) {
-      generationConfig.responseMimeType = 'application/json';
-      generationConfig.responseSchema = jsonSchema;
+    const candidatesToTry = [model];
+    const fb = this.fallbackModelFor(model);
+    if (fb) candidatesToTry.push(fb);
+
+    let lastErr: Error = new ProviderUnavailableError('Gemini request failed');
+
+    for (let idx = 0; idx < candidatesToTry.length; idx++) {
+      const activeModel = candidatesToTry[idx]!;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0.2,
+        maxOutputTokens: 400,
+      };
+      if (activeModel.startsWith('gemini-3')) {
+        generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+      }
+      if (jsonSchema) {
+        generationConfig.responseMimeType = 'application/json';
+        generationConfig.responseSchema = jsonSchema;
+      }
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let res: Response;
+        try {
+          res = await fetch(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemInstruction }] },
+              contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+              generationConfig,
+            }),
+            signal: AbortSignal.timeout(this.timeoutMs),
+          });
+        } catch (err) {
+          lastErr = new ProviderUnavailableError(
+            err instanceof Error ? err.message : 'Gemini request failed',
+          );
+          break;
+        }
+
+        if (res.ok) {
+          const json = (await res.json()) as GeminiApiResponse;
+          const text = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+          if (!text) {
+            lastErr = new ProviderUnavailableError('Empty response from Gemini');
+            break;
+          }
+          return {
+            text,
+            promptTokens: json.usageMetadata?.promptTokenCount,
+            outputTokens: json.usageMetadata?.candidatesTokenCount,
+            actualModel: activeModel,
+          };
+        }
+
+        const errText = await res.text().catch(() => '');
+        lastErr = new ProviderUnavailableError(`Gemini HTTP ${res.status}: ${errText.slice(0, 180)}`);
+
+        // Retry once quickly on transient 503/502/504, then fall back to secondary model if available
+        if ((res.status === 503 || res.status === 502 || res.status === 504) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 350 + Math.floor(Math.random() * 200)));
+          continue;
+        }
+        break;
+      }
     }
 
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemInstruction }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig,
-        }),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (err) {
-      throw new ProviderUnavailableError(
-        err instanceof Error ? err.message : 'Gemini request failed',
-      );
-    }
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new ProviderUnavailableError(`Gemini HTTP ${res.status}: ${errText.slice(0, 180)}`);
-    }
-
-    const json = (await res.json()) as GeminiApiResponse;
-    const text = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (!text) {
-      throw new ProviderUnavailableError('Empty response from Gemini');
-    }
-
-    return {
-      text,
-      promptTokens: json.usageMetadata?.promptTokenCount,
-      outputTokens: json.usageMetadata?.candidatesTokenCount,
-    };
+    throw lastErr;
   }
 
   async generateCommentary(facts: BallCommentaryFacts): Promise<LlmResult<string>> {
     const system =
-      'You are a factual cricket ball-by-ball commentator. Write ONE concise single-line commentary sentence (max 140 chars) using ONLY the supplied JSON facts. Never invent shot direction, crowd reaction, milestones, or names not in the facts.';
-    const prompt = JSON.stringify(facts);
-    const out = await this.callGemini(this.commentaryModel, system, prompt);
+      'You are a factual cricket ball-by-ball commentator. Write ONE complete, natural single-line commentary sentence (20-140 chars) using ONLY the supplied JSON facts. Never invent shot direction, crowd reaction, milestones, or names not in the facts. Return JSON.';
+    const schema = {
+      type: 'OBJECT',
+      properties: {
+        commentary: { type: 'STRING' },
+      },
+      required: ['commentary'],
+    };
+    const out = await this.callGemini(this.commentaryModel, system, JSON.stringify(facts), schema);
+    let parsed: { commentary?: string };
+    try {
+      parsed = JSON.parse(out.text) as { commentary?: string };
+    } catch {
+      throw new ProviderUnavailableError('Invalid JSON from commentary model');
+    }
+    const line = String(parsed.commentary ?? '').replace(/\s+/g, ' ').trim().slice(0, 180);
     return {
-      value: out.text.replace(/\s+/g, ' ').slice(0, 180),
-      model: this.commentaryModel,
+      value: line,
+      model: out.actualModel,
+      promptTokens: out.promptTokens,
+      outputTokens: out.outputTokens,
+    };
+  }
+
+  async generateCommentaryBatch(
+    items: BallCommentaryFacts[],
+  ): Promise<LlmResult<Array<{ seq: number; text: string }>>> {
+    const system =
+      'You are a factual cricket ball-by-ball commentator. For EACH delivery object in the input JSON array, write ONE concise complete single-line commentary sentence (max 140 chars) using ONLY that delivery object facts. Never invent shot direction, crowd reaction, milestones, or extra names. Return JSON.';
+    const schema = {
+      type: 'OBJECT',
+      properties: {
+        lines: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              seq: { type: 'INTEGER' },
+              text: { type: 'STRING' },
+            },
+            required: ['seq', 'text'],
+          },
+        },
+      },
+      required: ['lines'],
+    };
+
+    const out = await this.callGemini(this.commentaryModel, system, JSON.stringify(items), schema);
+    let parsed: { lines?: Array<{ seq: number; text: string }> };
+    try {
+      parsed = JSON.parse(out.text) as { lines?: Array<{ seq: number; text: string }> };
+    } catch {
+      throw new ProviderUnavailableError('Invalid JSON from batch commentary model');
+    }
+    if (!Array.isArray(parsed.lines)) {
+      throw new ProviderUnavailableError('Missing lines array from batch commentary model');
+    }
+    return {
+      value: parsed.lines.map((l) => ({
+        seq: Number(l.seq),
+        text: String(l.text).replace(/\s+/g, ' ').slice(0, 180),
+      })),
+      model: out.actualModel,
       promptTokens: out.promptTokens,
       outputTokens: out.outputTokens,
     };
@@ -193,7 +300,7 @@ export class GeminiProvider implements LlmProvider {
         decision: parsed.decision,
         reason: parsed.reason ?? (parsed.decision === 'block' ? 'Moderation policy violation' : 'ok'),
       },
-      model: this.moderationModel,
+      model: out.actualModel,
       promptTokens: out.promptTokens,
       outputTokens: out.outputTokens,
     };
@@ -241,7 +348,39 @@ export class GeminiProvider implements LlmProvider {
 
     return {
       value: parsed,
-      model: this.askModel,
+      model: out.actualModel,
+      promptTokens: out.promptTokens,
+      outputTokens: out.outputTokens,
+    };
+  }
+
+  async generateInningsHighlights(facts: InningsSummaryFacts): Promise<LlmResult<string[]>> {
+    const system =
+      'Write exactly 3 concise factual cricket innings highlight bullets (max 140 chars each) using ONLY the provided JSON facts and exact numbers/names. Respond with JSON.';
+    const schema = {
+      type: 'OBJECT',
+      properties: {
+        highlights: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+        },
+      },
+      required: ['highlights'],
+    };
+
+    const out = await this.callGemini(
+      this.askModel,
+      system,
+      JSON.stringify(facts),
+      schema,
+    );
+    const parsed = JSON.parse(out.text) as { highlights?: unknown };
+    if (!Array.isArray(parsed.highlights) || parsed.highlights.length < 3) {
+      throw new ProviderUnavailableError('Expected 3 highlights from Gemini');
+    }
+    return {
+      value: parsed.highlights.slice(0, 3).map((h) => String(h).trim()),
+      model: out.actualModel,
       promptTokens: out.promptTokens,
       outputTokens: out.outputTokens,
     };

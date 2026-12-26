@@ -43,6 +43,7 @@ async function bootstrap() {
           committed.inningsEnded.matchId,
           committed.inningsEnded.cycle,
           committed.inningsEnded.innings as 1 | 2,
+          llmProvider,
         )
           .then((summary) => {
             if (summary) wsHub.broadcast(summary);

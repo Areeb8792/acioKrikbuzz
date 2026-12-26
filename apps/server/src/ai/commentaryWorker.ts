@@ -47,12 +47,16 @@ export function validateCommentaryLine(text: string, facts: BallCommentaryFacts)
   const clean = text.trim();
   if (!clean || clean.length > 180) return false;
   const nums = clean.match(/\b\d+\b/g) ?? [];
+  const overNum = String(Number(facts.overs.split('.')[0] ?? 0) + 1);
   const allowedNums = new Set([
     String(facts.runs),
     String(facts.batRuns),
     String(facts.extras),
     String(facts.scoreRuns),
     String(facts.scoreWickets),
+    String(facts.cycle),
+    String(facts.innings),
+    overNum,
     ...facts.overs.split('.'),
   ]);
   for (const n of nums) {
@@ -176,128 +180,224 @@ export class CommentaryWorker {
     if (claimed.rows.length === 0) return 0;
 
     let completed = 0;
+    const uncachedJobs: Array<{
+      job: (typeof claimed.rows)[number];
+      factHash: string;
+    }> = [];
+
     for (const job of claimed.rows) {
       const facts = job.payload_json;
       const factHash = computeFactHash(facts);
 
-      try {
-        let finalText: string | null = null;
-        let source: 'ai' | 'cached_ai' = 'ai';
-        let model: string | undefined;
-        let promptTokens: number | undefined;
-        let outputTokens: number | undefined;
-
-        if (this.cacheEquivalentFacts) {
-          const cached = await this.pool.query<{ text: string; model: string | null }>(
-            `SELECT text, model FROM ball_commentary
-             WHERE fact_hash = $1 AND source = 'ai'
-             ORDER BY generated_at DESC LIMIT 1`,
-            [factHash],
-          );
-          if (cached.rows[0]) {
-            finalText = cached.rows[0].text;
-            model = cached.rows[0].model ?? undefined;
-            source = 'cached_ai';
-            this.metrics.cacheHits += 1;
-          }
-        }
-
-        if (!finalText) {
-          if (!this.canIssueLiveCall()) {
-            // Release lease without incrementing permanent failure when pacing RPM or in cooldown
-            await this.pool.query(
-              `UPDATE ai_jobs
-               SET state = 'pending', lease_until = NULL, attempts = GREATEST(0, attempts - 1), updated_at = now()
-               WHERE id = $1`,
-              [job.id],
-            );
-            continue;
-          }
-
-          this.recentCallTimestamps.push(Date.now());
-          const t0 = performance.now();
-          const generated = await this.provider.generateCommentary(facts);
-          const elapsed = Math.round(performance.now() - t0);
-
-          if (!validateCommentaryLine(generated.value, facts)) {
-            throw new Error('Generated commentary failed factual grounding check');
-          }
-
-          finalText = generated.value;
-          model = generated.model;
-          promptTokens = generated.promptTokens;
-          outputTokens = generated.outputTokens;
-
-          this.metrics.aiCalls += 1;
-          this.totalLatencyMs += elapsed;
-          this.metrics.avgLatencyMs = Math.round(this.totalLatencyMs / this.metrics.aiCalls);
-          this.metrics.totalPromptTokens += promptTokens ?? 0;
-          this.metrics.totalOutputTokens += outputTokens ?? 0;
-        }
-
-        const nowIso = new Date().toISOString();
-        await this.pool.query(
-          `INSERT INTO ball_commentary (
-            match_id, seq, cycle, fact_hash, text, source, model, prompt_tokens, output_tokens, generated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-          ON CONFLICT (match_id, seq) DO NOTHING`,
-          [
+      if (this.cacheEquivalentFacts) {
+        const cached = await this.pool.query<{ text: string; model: string | null }>(
+          `SELECT text, model FROM ball_commentary
+           WHERE fact_hash = $1 AND source = 'ai'
+           ORDER BY generated_at DESC LIMIT 1`,
+          [factHash],
+        );
+        if (cached.rows[0]) {
+          this.metrics.cacheHits += 1;
+          await this.saveAndBroadcast(
+            job.id,
             job.match_id,
             Number(job.seq),
             facts.cycle,
             factHash,
-            finalText,
-            source,
-            model ?? null,
-            promptTokens ?? null,
-            outputTokens ?? null,
-            nowIso,
-          ],
-        );
+            cached.rows[0].text,
+            'cached_ai',
+            cached.rows[0].model ?? undefined,
+          );
+          completed += 1;
+          continue;
+        }
+      }
+      uncachedJobs.push({ job, factHash });
+    }
 
+    if (uncachedJobs.length === 0) return completed;
+
+    if (!this.canIssueLiveCall()) {
+      for (const { job } of uncachedJobs) {
         await this.pool.query(
-          `UPDATE ai_jobs SET state = 'done', lease_until = NULL, updated_at = now() WHERE id = $1`,
+          `UPDATE ai_jobs
+           SET state = 'pending', lease_until = NULL, attempts = GREATEST(0, attempts - 1), updated_at = now()
+           WHERE id = $1`,
           [job.id],
         );
+      }
+      return completed;
+    }
 
-        this.options.onCommentaryReady({
-          type: 'commentary',
-          matchId: job.match_id,
-          ballSeq: Number(job.seq),
-          cycle: facts.cycle,
-          text: finalText,
-          source,
-          model,
-          generatedAt: nowIso,
-        });
+    // Use validated batch commentary when >= 2 uncached deliveries are queued
+    if (uncachedJobs.length >= 2 && this.provider.generateCommentaryBatch) {
+      this.recentCallTimestamps.push(Date.now());
+      const t0 = performance.now();
+      try {
+        const batchOut = await this.provider.generateCommentaryBatch(
+          uncachedJobs.map((u) => u.job.payload_json),
+        );
+        const elapsed = Math.round(performance.now() - t0);
+        this.metrics.aiCalls += 1;
+        this.totalLatencyMs += elapsed;
+        this.metrics.avgLatencyMs = Math.round(this.totalLatencyMs / this.metrics.aiCalls);
+        this.metrics.totalPromptTokens += batchOut.promptTokens ?? 0;
+        this.metrics.totalOutputTokens += batchOut.outputTokens ?? 0;
+
+        const bySeq = new Map(batchOut.value.map((l) => [l.seq, l.text]));
+        for (const { job, factHash } of uncachedJobs) {
+          const facts = job.payload_json;
+          const text = bySeq.get(facts.seq);
+          if (!text || !validateCommentaryLine(text, facts)) {
+            const nextState = job.attempts >= this.maxAttempts ? 'dead' : 'pending';
+            await this.pool.query(
+              `UPDATE ai_jobs SET state = $2, lease_until = NULL, last_error = $3, updated_at = now() WHERE id = $1`,
+              [job.id, nextState, 'Batch commentary failed factual grounding check'],
+            );
+            continue;
+          }
+          await this.saveAndBroadcast(
+            job.id,
+            job.match_id,
+            Number(job.seq),
+            facts.cycle,
+            factHash,
+            text,
+            'ai',
+            batchOut.model,
+            batchOut.promptTokens,
+            batchOut.outputTokens,
+          );
+          completed += 1;
+        }
+        return completed;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        await this.handleWorkerError(
+          uncachedJobs.map((u) => u.job),
+          msg,
+        );
+        return completed;
+      }
+    }
+
+    for (const { job, factHash } of uncachedJobs) {
+      const facts = job.payload_json;
+      try {
+        this.recentCallTimestamps.push(Date.now());
+        const t0 = performance.now();
+        const generated = await this.provider.generateCommentary(facts);
+        const elapsed = Math.round(performance.now() - t0);
+
+        if (!validateCommentaryLine(generated.value, facts)) {
+          throw new Error('Generated commentary failed factual grounding check');
+        }
+
+        this.metrics.aiCalls += 1;
+        this.totalLatencyMs += elapsed;
+        this.metrics.avgLatencyMs = Math.round(this.totalLatencyMs / this.metrics.aiCalls);
+        this.metrics.totalPromptTokens += generated.promptTokens ?? 0;
+        this.metrics.totalOutputTokens += generated.outputTokens ?? 0;
+
+        await this.saveAndBroadcast(
+          job.id,
+          job.match_id,
+          Number(job.seq),
+          facts.cycle,
+          factHash,
+          generated.value,
+          'ai',
+          generated.model,
+          generated.promptTokens,
+          generated.outputTokens,
+        );
         completed += 1;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        this.metrics.aiErrors += 1;
-
-        if (msg.includes('429') || msg.toLowerCase().includes('quota')) {
-          this.metrics.quotaBackoffs += 1;
-          this.cooldownUntilMs = Date.now() + 30000;
-          this.metrics.cooldownUntil = new Date(this.cooldownUntilMs).toISOString();
-          await this.pool.query(
-            `UPDATE ai_jobs
-             SET state = 'pending', lease_until = NULL, attempts = GREATEST(0, attempts - 1), last_error = $2, updated_at = now()
-             WHERE id = $1`,
-            [job.id, msg.slice(0, 300)],
-          );
-          continue;
-        }
-
-        const nextState = job.attempts >= this.maxAttempts ? 'dead' : 'pending';
-        await this.pool.query(
-          `UPDATE ai_jobs
-           SET state = $2, lease_until = NULL, last_error = $3, updated_at = now()
-           WHERE id = $1`,
-          [job.id, nextState, msg.slice(0, 300)],
-        );
+        await this.handleWorkerError([job], msg);
       }
     }
 
     return completed;
+  }
+
+  private async saveAndBroadcast(
+    jobId: string,
+    matchId: string,
+    seq: number,
+    cycle: number,
+    factHash: string,
+    text: string,
+    source: 'ai' | 'cached_ai',
+    model?: string,
+    promptTokens?: number,
+    outputTokens?: number,
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    await this.pool.query(
+      `INSERT INTO ball_commentary (
+        match_id, seq, cycle, fact_hash, text, source, model, prompt_tokens, output_tokens, generated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      ON CONFLICT (match_id, seq) DO NOTHING`,
+      [
+        matchId,
+        seq,
+        cycle,
+        factHash,
+        text,
+        source,
+        model ?? null,
+        promptTokens ?? null,
+        outputTokens ?? null,
+        nowIso,
+      ],
+    );
+
+    await this.pool.query(
+      `UPDATE ai_jobs SET state = 'done', lease_until = NULL, updated_at = now() WHERE id = $1`,
+      [jobId],
+    );
+
+    this.options.onCommentaryReady({
+      type: 'commentary',
+      matchId,
+      ballSeq: seq,
+      cycle,
+      text,
+      source,
+      model,
+      generatedAt: nowIso,
+    });
+  }
+
+  private async handleWorkerError(
+    jobs: Array<{ id: string; attempts: number }>,
+    msg: string,
+  ): Promise<void> {
+    this.metrics.aiErrors += 1;
+    if (msg.includes('429') || msg.toLowerCase().includes('quota')) {
+      this.metrics.quotaBackoffs += 1;
+      this.cooldownUntilMs = Date.now() + 30000;
+      this.metrics.cooldownUntil = new Date(this.cooldownUntilMs).toISOString();
+      for (const job of jobs) {
+        await this.pool.query(
+          `UPDATE ai_jobs
+           SET state = 'pending', lease_until = NULL, attempts = GREATEST(0, attempts - 1), last_error = $2, updated_at = now()
+           WHERE id = $1`,
+          [job.id, msg.slice(0, 300)],
+        );
+      }
+      return;
+    }
+
+    for (const job of jobs) {
+      const nextState = job.attempts >= this.maxAttempts ? 'dead' : 'pending';
+      await this.pool.query(
+        `UPDATE ai_jobs
+         SET state = $2, lease_until = NULL, last_error = $3, updated_at = now()
+         WHERE id = $1`,
+        [job.id, nextState, msg.slice(0, 300)],
+      );
+    }
   }
 }

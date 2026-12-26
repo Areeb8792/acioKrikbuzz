@@ -81,7 +81,7 @@ export function loadConfig(): ServerConfig {
     llmModel: process.env.LLM_MODEL ?? 'gemini-3.5-flash-lite',
     llmModerationModel: process.env.LLM_MODERATION_MODEL ?? 'gemini-3.5-flash-lite',
     llmAskModel: process.env.LLM_ASK_MODEL ?? 'gemini-3.8-flash',
-    llmTimeoutMs: parsePositiveInt(process.env.LLM_TIMEOUT_MS, 8000),
+    llmTimeoutMs: parsePositiveInt(process.env.LLM_TIMEOUT_MS, 15000),
     aiCommentaryEnabled: (process.env.AI_COMMENTARY_ENABLED ?? 'true') !== 'false',
     aiCacheEquivalentFacts: (process.env.AI_CACHE_EQUIVALENT_FACTS ?? 'true') !== 'false',
     aiCommentaryRpmLimit: parsePositiveInt(process.env.AI_COMMENTARY_RPM_LIMIT, 10),
