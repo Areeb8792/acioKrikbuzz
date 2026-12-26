@@ -1,27 +1,33 @@
 import http from 'node:http';
 import { loadConfig } from './config.js';
-import { createPool } from './db/pool.js';
+import { createPool, waitForDatabase } from './db/pool.js';
 import { runMigrations } from './db/migrate.js';
 import { DEMO_MATCH_ID, ensureDemoMatchSeeded, seedDemoFanAccounts } from './db/seed.js';
 import { DemoSimulator } from './simulator/engine.js';
+import { WsHub } from './realtime/wsHub.js';
 import { createApp } from './app.js';
 
 async function bootstrap() {
   const config = loadConfig();
   const pool = createPool(config.databaseUrl);
 
+  await waitForDatabase(pool);
   await runMigrations(pool);
   await ensureDemoMatchSeeded(pool);
   await seedDemoFanAccounts(pool);
 
-  let simulator: DemoSimulator | null = null;
-  simulator = new DemoSimulator(
+  const wsHub = new WsHub(pool);
+
+  const simulator = new DemoSimulator(
     pool,
     DEMO_MATCH_ID,
     config.demoIntervalMs,
     config.aiCommentaryEnabled,
-    () => {
-      // Realtime WebSocket hub fan-out will be attached in Phase 2
+    (committed) => {
+      wsHub.broadcast(committed.ballEvent);
+      if (committed.inningsEnded) wsHub.broadcast(committed.inningsEnded);
+      if (committed.matchReset) wsHub.broadcast(committed.matchReset);
+      if (committed.leaderboardEvent) wsHub.broadcast(committed.leaderboardEvent);
     },
   );
 
@@ -32,6 +38,7 @@ async function bootstrap() {
   });
 
   const server = http.createServer(app);
+  wsHub.attachToServer(server);
 
   if (config.simulatorEnabled) {
     simulator.start();
@@ -43,9 +50,8 @@ async function bootstrap() {
 
   const shutdown = async () => {
     console.log('[server] graceful shutdown initiated...');
-    if (simulator) {
-      await simulator.stop();
-    }
+    await simulator.stop();
+    await wsHub.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await pool.end();
     process.exit(0);

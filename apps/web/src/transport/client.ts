@@ -1,0 +1,113 @@
+import type {
+  AuthResponse,
+  BallEvent,
+  MatchSummary,
+  UserPublic,
+} from '@krikbuzz/contracts';
+import type { MatchReducerState } from './types.js';
+
+export interface MatchSnapshotResponse {
+  match: MatchSummary;
+  scoreboard: MatchReducerState;
+  recentBalls: BallEvent[];
+  leaderboardVersion: number;
+  asOfSeq: number;
+}
+
+const TOKEN_STORAGE_KEY = 'krikbuzz_auth_token';
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage failures in private browsing
+  }
+}
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function requestJson<T>(
+  url: string,
+  options: RequestInit = {},
+  token?: string | null,
+): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (options.body && !headers.has('content-type')) {
+    headers.set('content-type', 'application/json');
+  }
+  const activeToken = token !== undefined ? token : getStoredToken();
+  if (activeToken) {
+    headers.set('authorization', `Bearer ${activeToken}`);
+  }
+
+  const res = await fetch(url, { ...options, headers });
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    throw new ApiError(res.status, 'Unexpected non-JSON server response');
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+        ? data.error
+        : `Request failed (${res.status})`;
+    throw new ApiError(res.status, errMsg);
+  }
+  return data as T;
+}
+
+export function fetchSnapshot(matchId = 'demo'): Promise<MatchSnapshotResponse> {
+  return requestJson<MatchSnapshotResponse>(`/api/matches/${encodeURIComponent(matchId)}/snapshot`);
+}
+
+export function fetchBallsSince(matchId: string, sinceSeq: number): Promise<{ balls: BallEvent[] }> {
+  return requestJson<{ balls: BallEvent[] }>(
+    `/api/matches/${encodeURIComponent(matchId)}/balls?since=${sinceSeq}`,
+  );
+}
+
+export function signupUser(payload: {
+  email: string;
+  password: string;
+  name: string;
+}): Promise<AuthResponse> {
+  return requestJson<AuthResponse>('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function loginUser(payload: { email: string; password: string }): Promise<AuthResponse> {
+  return requestJson<AuthResponse>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchCurrentUser(): Promise<{ user: UserPublic }> {
+  return requestJson<{ user: UserPublic }>('/api/auth/me');
+}
+
+export function buildWsUrl(matchId: string, sinceSeq: number): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${sinceSeq}`;
+}
