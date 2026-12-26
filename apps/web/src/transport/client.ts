@@ -1,10 +1,26 @@
 import type {
   AuthResponse,
   BallEvent,
+  LeaderboardResponse,
   MatchSummary,
+  PredictionBucket,
   UserPublic,
 } from '@krikbuzz/contracts';
 import type { MatchReducerState } from './types.js';
+
+export interface PredictionRecord {
+  id: string;
+  cycle: number;
+  innings: number;
+  over: number;
+  bucket: PredictionBucket;
+  points: number | null;
+  actualRuns: number | null;
+  actualBucket: PredictionBucket | null;
+  status: 'pending' | 'settled' | 'void';
+  createdAt: string;
+  settledAt: string | null;
+}
 
 export interface MatchSnapshotResponse {
   match: MatchSummary;
@@ -105,6 +121,29 @@ export function loginUser(payload: { email: string; password: string }): Promise
 
 export function fetchCurrentUser(): Promise<{ user: UserPublic }> {
   return requestJson<{ user: UserPublic }>('/api/auth/me');
+}
+
+export function fetchLeaderboard(matchId = 'demo'): Promise<LeaderboardResponse> {
+  return requestJson<LeaderboardResponse>(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`);
+}
+
+export function fetchMyPredictions(matchId = 'demo'): Promise<{ predictions: PredictionRecord[] }> {
+  return requestJson<{ predictions: PredictionRecord[] }>(
+    `/api/matches/${encodeURIComponent(matchId)}/predictions/me`,
+  );
+}
+
+export function submitPrediction(
+  matchId: string,
+  payload: { innings: number; over: number; bucket: PredictionBucket; cycle?: number },
+): Promise<{ prediction: PredictionRecord }> {
+  return requestJson<{ prediction: PredictionRecord }>(
+    `/api/matches/${encodeURIComponent(matchId)}/predictions`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export function buildWsUrl(matchId: string, sinceSeq: number): string {

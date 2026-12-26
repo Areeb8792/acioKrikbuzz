@@ -6,6 +6,7 @@ import type { ServerConfig } from './config.js';
 import { createAuthMiddleware } from './auth/middleware.js';
 import { createAuthRouter } from './api/authRoutes.js';
 import { createMatchRouter } from './api/matchRoutes.js';
+import { createPredictionRouter } from './api/predictionRoutes.js';
 import type { DemoSimulator } from './simulator/engine.js';
 
 export interface AppDependencies {
@@ -46,6 +47,7 @@ export function createApp({ pool, config, getSimulator }: AppDependencies): Expr
 
   app.use('/api/auth', createAuthRouter(pool, config.jwtSecret, config.jwtExpiresIn, auth.requireAuth));
   app.use('/api/matches', createMatchRouter(pool, auth, getSimulator));
+  app.use('/api/matches', createPredictionRouter(pool, auth));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found' });

@@ -136,87 +136,148 @@ export async function commitSingleDelivery(
     const step = applyDelivery(currentState, outcome, nextSeq, matchId);
     const ev = step.ballEvent;
 
-    // 1. Mark over started on first attempt and update over totals
-    await client.query(
-      `INSERT INTO overs (
-        match_id, cycle, innings_no, over_no, started_at, legal_count, total_runs, wickets, settled_at
-      ) VALUES (
-        $1, $2, $3, $4, now(), $5, $6, $7, $8
-      )
-      ON CONFLICT (match_id, cycle, innings_no, over_no) DO UPDATE SET
-        started_at = COALESCE(overs.started_at, now()),
-        legal_count = overs.legal_count + EXCLUDED.legal_count,
-        total_runs = overs.total_runs + EXCLUDED.total_runs,
-        wickets = overs.wickets + EXCLUDED.wickets,
-        settled_at = COALESCE(overs.settled_at, EXCLUDED.settled_at)`,
-      [
-        matchId,
-        ev.cycle,
-        ev.innings,
-        ev.over,
-        ev.legal ? 1 : 0,
-        ev.runs,
-        ev.wicket ? 1 : 0,
-        step.settledOver ? new Date().toISOString() : null,
-      ],
-    );
-
-    // 2. Append immutable delivery row
+    // 1–3. Single atomic CTE for overs + balls + innings (+ optional ai_jobs) to minimize DB round-trips
     const prevScoreRuns = ev.score.runs - ev.runs;
     const prevScoreWickets = ev.score.wickets - (ev.wicket ? 1 : 0);
     const prevLegalBalls = ev.score.legalBalls - (ev.legal ? 1 : 0);
+    const nextInn = step.nextState.inningsState;
+    const aiJobId = enqueueAi ? crypto.randomUUID() : null;
+    const aiJobPayload = enqueueAi
+      ? JSON.stringify({
+          seq: ev.seq,
+          cycle: ev.cycle,
+          innings: ev.innings,
+          over: ev.over,
+          ball: ev.ball,
+          overs: formatOvers(ev.score.legalBalls),
+          legal: ev.legal,
+          batter: ev.batter,
+          bowler: ev.bowler,
+          runs: ev.runs,
+          batRuns: ev.batRuns ?? 0,
+          extras: ev.extras,
+          extrasType: ev.extrasType ?? 'none',
+          wicket: ev.wicket,
+          wicketKind: ev.wicketKind ?? null,
+          isFreeHit: ev.isFreeHit ?? false,
+          scoreRuns: ev.score.runs,
+          scoreWickets: ev.score.wickets,
+        })
+      : null;
 
-    const committedRes = await client.query<{ committed_at: Date }>(
-      `INSERT INTO balls (
-        match_id, seq, cycle, innings_no, over_no, attempt_no, legal_ball_in_over,
-        legal, batter, non_striker, bowler, runs, bat_runs, extras, extras_type,
-        wicket, wicket_kind, dismissed_batter, is_free_hit,
-        score_runs_before, score_wickets_before, score_legal_balls_before,
-        score_runs_after, score_wickets_after, score_legal_balls_after,
-        provisional_commentary
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11, $12, $13, $14, $15,
-        $16, $17, $18, $19,
-        $20, $21, $22,
-        $23, $24, $25,
-        $26
+    const cteRes = await client.query<{ committed_at: Date }>(
+      `WITH ov AS (
+        INSERT INTO overs (
+          match_id, cycle, innings_no, over_no, started_at, legal_count, total_runs, wickets, settled_at
+        ) VALUES (
+          $1, $2, $3, $4, now(), $5, $6, $7, $8
+        )
+        ON CONFLICT (match_id, cycle, innings_no, over_no) DO UPDATE SET
+          started_at = COALESCE(overs.started_at, now()),
+          legal_count = overs.legal_count + EXCLUDED.legal_count,
+          total_runs = overs.total_runs + EXCLUDED.total_runs,
+          wickets = overs.wickets + EXCLUDED.wickets,
+          settled_at = COALESCE(overs.settled_at, EXCLUDED.settled_at)
+      ),
+      bl AS (
+        INSERT INTO balls (
+          match_id, seq, cycle, innings_no, over_no, attempt_no, legal_ball_in_over,
+          legal, batter, non_striker, bowler, runs, bat_runs, extras, extras_type,
+          wicket, wicket_kind, dismissed_batter, is_free_hit,
+          score_runs_before, score_wickets_before, score_legal_balls_before,
+          score_runs_after, score_wickets_after, score_legal_balls_after,
+          provisional_commentary
+        ) VALUES (
+          $1, $9, $2, $3, $4, $10, $11,
+          $12, $13, $14, $15, $6, $16, $17, $18,
+          $19, $20, $21, $22,
+          $23, $24, $25,
+          $26, $27, $28,
+          $29
+        )
+        RETURNING committed_at
+      ),
+      inn AS (
+        INSERT INTO innings (
+          match_id, cycle, innings_no, batting_team, batting_code, bowling_team, bowling_code,
+          target, runs, wickets, legal_balls, extras_wide, extras_noball,
+          striker, non_striker, bowler, is_free_hit, completed, result_text
+        ) VALUES ($1, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, false, NULL)
+        ON CONFLICT (match_id, cycle, innings_no) DO UPDATE SET
+          target = EXCLUDED.target,
+          runs = EXCLUDED.runs,
+          wickets = EXCLUDED.wickets,
+          legal_balls = EXCLUDED.legal_balls,
+          extras_wide = EXCLUDED.extras_wide,
+          extras_noball = EXCLUDED.extras_noball,
+          striker = EXCLUDED.striker,
+          non_striker = EXCLUDED.non_striker,
+          bowler = EXCLUDED.bowler,
+          is_free_hit = EXCLUDED.is_free_hit,
+          updated_at = now()
+      ),
+      job AS (
+        INSERT INTO ai_jobs (id, match_id, seq, task, state, payload_json)
+        SELECT $46::uuid, $1, $9, 'commentary', 'pending', $47::jsonb
+        WHERE $46::uuid IS NOT NULL
+        ON CONFLICT (match_id, seq, task) DO NOTHING
       )
-      RETURNING committed_at`,
+      SELECT committed_at FROM bl`,
       [
-        matchId,
-        nextSeq,
-        ev.cycle,
-        ev.innings,
-        ev.over,
-        currentState.inningsState.currentOverAttempts + 1,
-        ev.ball,
-        ev.legal,
-        ev.batter,
-        ev.nonStriker ?? '',
-        ev.bowler,
-        ev.runs,
-        ev.batRuns ?? 0,
-        ev.extras,
-        ev.extrasType ?? 'none',
-        ev.wicket,
-        ev.wicketKind ?? null,
-        ev.dismissedBatter ?? null,
-        ev.isFreeHit ?? false,
-        prevScoreRuns,
-        prevScoreWickets,
-        prevLegalBalls,
-        ev.score.runs,
-        ev.score.wickets,
-        ev.score.legalBalls,
-        ev.provisionalCommentary ?? '',
+        matchId, // $1
+        ev.cycle, // $2
+        ev.innings, // $3
+        ev.over, // $4
+        ev.legal ? 1 : 0, // $5
+        ev.runs, // $6
+        ev.wicket ? 1 : 0, // $7
+        step.settledOver ? new Date().toISOString() : null, // $8
+        nextSeq, // $9
+        currentState.inningsState.currentOverAttempts + 1, // $10
+        ev.ball, // $11
+        ev.legal, // $12
+        ev.batter, // $13
+        ev.nonStriker ?? '', // $14
+        ev.bowler, // $15
+        ev.batRuns ?? 0, // $16
+        ev.extras, // $17
+        ev.extrasType ?? 'none', // $18
+        ev.wicket, // $19
+        ev.wicketKind ?? null, // $20
+        ev.dismissedBatter ?? null, // $21
+        ev.isFreeHit ?? false, // $22
+        prevScoreRuns, // $23
+        prevScoreWickets, // $24
+        prevLegalBalls, // $25
+        ev.score.runs, // $26
+        ev.score.wickets, // $27
+        ev.score.legalBalls, // $28
+        ev.provisionalCommentary ?? '', // $29
+        step.nextState.cycle, // $30
+        step.nextState.innings, // $31
+        nextInn.battingTeam, // $32
+        nextInn.battingCode, // $33
+        nextInn.bowlingTeam, // $34
+        nextInn.bowlingCode, // $35
+        nextInn.target, // $36
+        nextInn.runs, // $37
+        nextInn.wickets, // $38
+        nextInn.legalBalls, // $39
+        nextInn.extrasWide, // $40
+        nextInn.extrasNoball, // $41
+        nextInn.batters[nextInn.strikerIndex]?.name ?? null, // $42
+        nextInn.batters[nextInn.nonStrikerIndex]?.name ?? null, // $43
+        nextInn.bowlers[nextInn.bowlerIndex]?.name ?? null, // $44
+        nextInn.isFreeHit, // $45
+        aiJobId, // $46
+        aiJobPayload, // $47
       ],
     );
 
-    const committedAt = committedRes.rows[0]?.committed_at.toISOString() ?? new Date().toISOString();
+    const committedAt = cteRes.rows[0]?.committed_at.toISOString() ?? new Date().toISOString();
     ev.committedAt = committedAt;
+    const aiJobEnqueued = enqueueAi;
 
-    // 3. Persist completed / active innings snapshots
     if (step.inningsEnded) {
       await client.query(
         `UPDATE innings SET
@@ -233,8 +294,6 @@ export async function commitSingleDelivery(
           step.inningsEnded.resultText,
         ],
       );
-
-      // Void any unstarted future overs for the ended innings
       await client.query(
         `UPDATE predictions
          SET status = 'void', settled_at = now()
@@ -242,46 +301,6 @@ export async function commitSingleDelivery(
         [matchId, step.inningsEnded.cycle, step.inningsEnded.innings, ev.over],
       );
     }
-
-    const nextInn = step.nextState.inningsState;
-    await client.query(
-      `INSERT INTO innings (
-        match_id, cycle, innings_no, batting_team, batting_code, bowling_team, bowling_code,
-        target, runs, wickets, legal_balls, extras_wide, extras_noball,
-        striker, non_striker, bowler, is_free_hit, completed, result_text
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, false, NULL)
-      ON CONFLICT (match_id, cycle, innings_no) DO UPDATE SET
-        target = EXCLUDED.target,
-        runs = EXCLUDED.runs,
-        wickets = EXCLUDED.wickets,
-        legal_balls = EXCLUDED.legal_balls,
-        extras_wide = EXCLUDED.extras_wide,
-        extras_noball = EXCLUDED.extras_noball,
-        striker = EXCLUDED.striker,
-        non_striker = EXCLUDED.non_striker,
-        bowler = EXCLUDED.bowler,
-        is_free_hit = EXCLUDED.is_free_hit,
-        updated_at = now()`,
-      [
-        matchId,
-        step.nextState.cycle,
-        step.nextState.innings,
-        nextInn.battingTeam,
-        nextInn.battingCode,
-        nextInn.bowlingTeam,
-        nextInn.bowlingCode,
-        nextInn.target,
-        nextInn.runs,
-        nextInn.wickets,
-        nextInn.legalBalls,
-        nextInn.extrasWide,
-        nextInn.extrasNoball,
-        nextInn.batters[nextInn.strikerIndex]?.name ?? null,
-        nextInn.batters[nextInn.nonStrikerIndex]?.name ?? null,
-        nextInn.bowlers[nextInn.bowlerIndex]?.name ?? null,
-        nextInn.isFreeHit,
-      ],
-    );
 
     // 4. Settle predictions if over completed (guarded once-only update)
     let newLeaderboardVersion = matchRow.leaderboard_version;
@@ -321,39 +340,7 @@ export async function commitSingleDelivery(
       }
     }
 
-    // 5. Enqueue AI commentary job (never blocks ball commit)
-    let aiJobEnqueued = false;
-    if (enqueueAi) {
-      const jobPayload = {
-        seq: ev.seq,
-        cycle: ev.cycle,
-        innings: ev.innings,
-        over: ev.over,
-        ball: ev.ball,
-        overs: formatOvers(ev.score.legalBalls),
-        legal: ev.legal,
-        batter: ev.batter,
-        bowler: ev.bowler,
-        runs: ev.runs,
-        batRuns: ev.batRuns ?? 0,
-        extras: ev.extras,
-        extrasType: ev.extrasType ?? 'none',
-        wicket: ev.wicket,
-        wicketKind: ev.wicketKind ?? null,
-        isFreeHit: ev.isFreeHit ?? false,
-        scoreRuns: ev.score.runs,
-        scoreWickets: ev.score.wickets,
-      };
-      await client.query(
-        `INSERT INTO ai_jobs (id, match_id, seq, task, state, payload_json)
-         VALUES ($1, $2, $3, 'commentary', 'pending', $4)
-         ON CONFLICT (match_id, seq, task) DO NOTHING`,
-        [crypto.randomUUID(), matchId, nextSeq, JSON.stringify(jobPayload)],
-      );
-      aiJobEnqueued = true;
-    }
-
-    // 6. Update authoritative match header
+    // 5. Update authoritative match header
     await client.query(
       `UPDATE matches SET
         status = $2,

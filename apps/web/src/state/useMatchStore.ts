@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BallEvent,
+  LeaderboardEntry,
   MatchSummary,
   UserPublic,
   WsServerEvent,
@@ -9,9 +10,12 @@ import {
   buildWsUrl,
   fetchBallsSince,
   fetchCurrentUser,
+  fetchLeaderboard,
+  fetchMyPredictions,
   fetchSnapshot,
   getStoredToken,
   setStoredToken,
+  type PredictionRecord,
 } from '../transport/client.js';
 import type { MatchReducerState } from '../transport/types.js';
 import { applyBallEventToClientState } from './applyBallToClient.js';
@@ -76,6 +80,9 @@ export function useMatchStore(matchId = 'demo') {
   const [dismissedResultText, setDismissedResultText] = useState<string | null>(null);
   const [user, setUser] = useState<UserPublic | null>(null);
   const [leaderboardVersion, setLeaderboardVersion] = useState<number>(0);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboardScope, setLeaderboardScope] = useState<string>('Cumulative Demo Leaderboard');
+  const [myPredictions, setMyPredictions] = useState<PredictionRecord[]>([]);
 
   const lastAppliedSeqRef = useRef<number>(0);
   const gapBufferRef = useRef<Map<number, BallEvent>>(new Map());
@@ -107,6 +114,23 @@ export function useMatchStore(matchId = 'demo') {
         setStoredToken(null);
       });
   }, []);
+
+  const refreshLeaderboardAndPicks = useCallback(async (hasUser: boolean) => {
+    try {
+      const lb = await fetchLeaderboard(matchId);
+      if (mountedRef.current) {
+        setLeaderboard(lb.entries);
+        setLeaderboardVersion(lb.version);
+        setLeaderboardScope(lb.scope);
+      }
+      if (hasUser) {
+        const mine = await fetchMyPredictions(matchId);
+        if (mountedRef.current) setMyPredictions(mine.predictions);
+      }
+    } catch {
+      // non-fatal
+    }
+  }, [matchId]);
 
   const syncFromSnapshot = useCallback(async () => {
     const snap = await fetchSnapshot(matchId);
@@ -275,6 +299,7 @@ export function useMatchStore(matchId = 'demo') {
             recoveredBurstRef.current = [];
             interruptedRef.current = false;
             setConnectionStatus('live');
+            void refreshLeaderboardAndPicks(Boolean(getStoredToken()));
           }
         }, 450);
       }
@@ -303,7 +328,13 @@ export function useMatchStore(matchId = 'demo') {
           return;
         }
         if (parsed.type === 'leaderboard') {
+          setLeaderboard(parsed.entries);
           setLeaderboardVersion(parsed.version);
+          if (getStoredToken()) {
+            void fetchMyPredictions(matchId).then((r) => {
+              if (mountedRef.current) setMyPredictions(r.predictions);
+            }).catch(() => {});
+          }
           return;
         }
         if (parsed.type === 'innings_end' || parsed.type === 'match_reset') {
@@ -399,6 +430,10 @@ export function useMatchStore(matchId = 'demo') {
       });
   }, [connectWs, syncFromSnapshot]);
 
+  useEffect(() => {
+    void refreshLeaderboardAndPicks(Boolean(user));
+  }, [user, refreshLeaderboardAndPicks]);
+
   return {
     match,
     scoreboard,
@@ -414,6 +449,10 @@ export function useMatchStore(matchId = 'demo') {
     user,
     updateUserSession,
     leaderboardVersion,
+    leaderboard,
+    leaderboardScope,
+    myPredictions,
+    refreshPredictions: () => refreshLeaderboardAndPicks(Boolean(user)),
     retryLoad,
   };
 }

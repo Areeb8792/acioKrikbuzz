@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { BallEvent } from '@krikbuzz/contracts';
+import type { BallEvent, PredictionBucket } from '@krikbuzz/contracts';
 import { useMatchStore } from './state/useMatchStore.js';
 import { TopNav, type ActiveTab } from './components/TopNav.js';
 import { MatchInstrument } from './components/MatchInstrument.js';
@@ -9,6 +9,7 @@ import { OverBrassStrip } from './components/OverBrassStrip.js';
 import { BallFeed } from './components/BallFeed.js';
 import { BallReceiptModal } from './components/BallReceiptModal.js';
 import { ScorecardView } from './components/ScorecardView.js';
+import { PredictionsPanel } from './components/PredictionsPanel.js';
 import { AuthModal } from './components/AuthModal.js';
 
 function playSoftInstrumentClick(isWicket: boolean, isBoundary: boolean) {
@@ -46,12 +47,22 @@ export function App() {
     dismissLastResult,
     user,
     updateUserSession,
+    leaderboard,
+    leaderboardScope,
+    myPredictions,
+    refreshPredictions,
     retryLoad,
   } = useMatchStore('demo');
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('match');
   const [selectedBall, setSelectedBall] = useState<BallEvent | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
+  const [pendingPredictionIntent, setPendingPredictionIntent] = useState<{
+    cycle: number;
+    innings: number;
+    over: number;
+    bucket: PredictionBucket;
+  } | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [stickyVisible, setStickyVisible] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -201,27 +212,22 @@ export function App() {
                   </div>
 
                   <aside style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                    <section className="panel" aria-label="Next over prediction preview">
-                      <div className="panel-header">
-                        <h2 className="panel-title">
-                          Predict Over {match.nextPrediction?.over ?? 1}
-                        </h2>
-                        <span className="cycle-tag">
-                          Locks on first delivery
-                        </span>
-                      </div>
-                      <p style={{ margin: '0 0 10px', fontSize: '0.84rem', color: 'var(--secondary)' }}>
-                        Full prediction submission & live leaderboard arrive in Predictions tab.
-                      </p>
-                      <button
-                        type="button"
-                        className="btn-tactile btn-brass"
-                        style={{ width: '100%' }}
-                        onClick={() => setActiveTab('predictions')}
-                      >
-                        Open Predictions & Leaderboard
-                      </button>
-                    </section>
+                    <PredictionsPanel
+                      match={match}
+                      user={user}
+                      leaderboard={leaderboard}
+                      leaderboardScope={leaderboardScope}
+                      myPredictions={myPredictions}
+                      compact
+                      isOffline={connectionStatus === 'offline'}
+                      pendingIntent={pendingPredictionIntent}
+                      onClearPendingIntent={() => setPendingPredictionIntent(null)}
+                      onRequireAuth={(intent) => {
+                        setPendingPredictionIntent(intent);
+                        setAuthOpen(true);
+                      }}
+                      onSubmitted={() => void refreshPredictions()}
+                    />
 
                     <section className="panel" aria-label="Fan chat and Ask match shortcuts">
                       <div className="panel-header">
@@ -254,12 +260,21 @@ export function App() {
             {activeTab === 'scorecard' && <ScorecardView scoreboard={scoreboard} />}
 
             {activeTab === 'predictions' && (
-              <section className="panel">
-                <h2 className="panel-title">Predictions & Leaderboard</h2>
-                <p style={{ color: 'var(--secondary)' }}>
-                  Over {match.nextPrediction?.over ?? 1} (Innings {match.nextPrediction?.innings ?? 1}, Cycle {match.nextPrediction?.cycle ?? match.cycle}) prediction engine will be connected in Phase 3.
-                </p>
-              </section>
+              <PredictionsPanel
+                match={match}
+                user={user}
+                leaderboard={leaderboard}
+                leaderboardScope={leaderboardScope}
+                myPredictions={myPredictions}
+                isOffline={connectionStatus === 'offline'}
+                pendingIntent={pendingPredictionIntent}
+                onClearPendingIntent={() => setPendingPredictionIntent(null)}
+                onRequireAuth={(intent) => {
+                  setPendingPredictionIntent(intent);
+                  setAuthOpen(true);
+                }}
+                onSubmitted={() => void refreshPredictions()}
+              />
             )}
 
             {activeTab === 'chat' && (
