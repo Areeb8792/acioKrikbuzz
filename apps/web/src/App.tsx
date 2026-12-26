@@ -54,6 +54,7 @@ export function App() {
     myPredictions,
     chatMessages,
     inningsSummaries,
+    offlineSavedAt,
     refreshPredictions,
     retryLoad,
   } = useMatchStore('demo');
@@ -101,11 +102,21 @@ export function App() {
       if (tag === 'INPUT' || tag === 'TEXTAREA') setKeyboardOpen(true);
     };
     const onFocusOut = () => setKeyboardOpen(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+        e.preventDefault();
+        setActiveTab('ask');
+        window.setTimeout(() => document.getElementById('ask-input')?.focus(), 40);
+      }
+    };
     window.addEventListener('focusin', onFocusIn);
     window.addEventListener('focusout', onFocusOut);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('focusin', onFocusIn);
       window.removeEventListener('focusout', onFocusOut);
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
 
@@ -134,6 +145,19 @@ export function App() {
       )}
 
       <main className="app-shell">
+        {connectionStatus === 'offline' && offlineSavedAt && (
+          <div className="banner banner--result" role="status">
+            <span>
+              Offline · last updated{' '}
+              {new Date(offlineSavedAt).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}{' '}
+              (cached public scorecard)
+            </span>
+          </div>
+        )}
+
         {reconnectRecap && (
           <div className="banner banner--recovery" role="status" aria-live="polite">
             <span>{reconnectRecap.text}</span>

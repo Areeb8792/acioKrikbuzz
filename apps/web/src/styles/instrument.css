@@ -655,11 +655,13 @@
 
 /* Panels & Cards */
 .panel {
+  min-width: 0;
   border-radius: var(--radius-panel);
   background: linear-gradient(180deg, #1E2127 0%, var(--bg-graphite) 100%);
   border: 1px solid rgba(255, 240, 215, 0.09);
   box-shadow: var(--highlight-top), 0 4px 14px rgba(0, 0, 0, 0.35);
   padding: 14px 16px;
+  overflow-x: hidden;
 }
 
 .panel-header {
@@ -795,6 +797,7 @@
 
 .filter-chip {
   min-height: 36px;
+  max-width: 100%;
   padding: 4px 10px;
   border-radius: 6px;
   border: 1px solid rgba(255, 240, 215, 0.14);
@@ -803,6 +806,8 @@
   font-size: 0.78rem;
   font-weight: 600;
   cursor: pointer;
+  text-align: left;
+  white-space: normal;
 }
 
 .filter-chip[aria-pressed='true'] {
@@ -1041,7 +1046,7 @@
 
   .players-grid,
   .workspace-split {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1172,7 +1177,7 @@
   }
 
   .players-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
   }
 

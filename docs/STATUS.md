@@ -15,12 +15,12 @@
 | M4 | Predictions, first-ball lock, scoring (10/3/0), leaderboard | Local Pass (Phase 3) | Untested | Verified concurrent duplicate race (1x 201, 4x 409), first-wide lock, 10/3/0 scoring, WS broadcast, early-innings partial settle & unstarted void |
 | M5 | Fan chat, 5/10s rate limit (429), AI moderation (422) | Local Pass (Phase 4) | Untested | Verified WS broadcast, cricket idiom allowance, 422 abuse/XSS block, 429 6th-in-10s limit, 503 outage safety |
 | M6 | AI commentary (non-blocking) & grounded Ask the match | Local Pass (Fake) / Live Pending `LLM_API_KEY` | Untested | Verified commentary worker, adversarial grounding, citations, Hinglish & refusal; live Gemini smoke test ready in `tests/ai/live-gemini.test.ts` |
-| M7 | UX, mobile/desktop responsiveness, a11y, tests, docs | Local Pass (Phase 2) | Untested | Finishing full polish, PWA offline scorecard & final a11y audit in Phase 5 |
+| M7 | UX, mobile/desktop responsiveness, a11y, tests, docs | Local Pass (Phase 5) | Untested | Verified 320–1440px zero overflow, E2E signup/predictions/two-tab chat/Ask citations/Scorecard/IndexedDB, keyboard shortcuts, reduced motion |
 | G1 | Two-instance WS scaling with Redis pub/sub | Deferred | Untested | Optional after M1–M7 |
 | G2 | AI innings summary (3 grounded highlights) | Local Pass (Phase 4) | Untested | Verified idempotent 3-highlight innings summary generation & UI rendering |
-| B1 | Offline PWA scorecard (IndexedDB + Service Worker) | Untested | Untested | Primary bonus candidate |
-| B2 | Voice Ask (push-to-talk) | Untested | Untested | Optional bonus |
-| B3 | Wicket push notifications | Untested | Untested | Optional bonus |
+| B1 | Offline PWA scorecard (IndexedDB + Service Worker) | Local Pass (Phase 5) | Untested | `manifest.webmanifest`, `sw.js`, IndexedDB public cache verified in E2E (`phase5-full.spec.ts`) |
+| B2 | Voice Ask (push-to-talk) | Local Pass (Browser feature-gated) | Untested | `SpeechRecognition` push-to-talk & editable transcript with text fallback in `AskPanel.tsx` |
+| B3 | Wicket push notifications | Deferred | Untested | Not needed before core deployment |
 
 ## Phase Log
 
@@ -29,7 +29,8 @@
 - **Phase 2 (Live Slice & Match Instrument UI):** Completed — Resilient DB startup retry (`waitForDatabase`), `/ws` hub with replay-before-live high-water mark buffering & durable head reconciliation, single-origin Express SPA serving, React/Vite Concept 03 Match Instrument UI (`320px–1440px`), Ball Receipt modal, Over Brass Strip, Ball Feed, Scorecard, and Reconnect Recap.
 - **Phase 3 (Predictions & Leaderboard):** Completed — `POST /api/matches/:id/predictions` (shared `matches` row lock, server cycle derivation, stale cycle guard, first-ball lock, unique constraint), `GET /api/matches/:id/leaderboard`, `GET /api/matches/:id/predictions/me`, single-CTE delivery commit optimization, tactile `PredictionsPanel` + live leaderboard + auth intent preservation.
 - **Phase 4 (AI & Chat):** Completed — `GeminiProvider` + `FakeTestProvider`, lease-based `CommentaryWorker` with exact-fact-set caching & grounding check, `ChatModerationService` (deterministic + LLM allow/block + 503 fail-closed), rolling 5/10s rate limiter (`429`), `GroundedAskService` (English + Hinglish + prompt-injection refusal + citations), G2 innings highlights, `ChatPanel` & `AskPanel` UI.
-- **Phase 5 (Finish Instrument, PWA & Polish):** In progress.
+- **Phase 5 (Finish Instrument, PWA & Polish):** Completed — Offline PWA shell (`manifest.webmanifest`, `sw.js`, `icon.svg`) + IndexedDB public scorecard cache (`offlineCache.ts`), Voice Ask push-to-talk fallback, `/` keyboard shortcut, `ErrorBoundary`, Docker/Nginx ops configs (`ops/Dockerfile`, `ops/docker-compose.yml`, `ops/nginx.conf`), and full E2E verification (`phase5-full.spec.ts`).
+- **Phase 6 (Verification & Secret Scan):** In progress.
 
 ## Verification Evidence Log
 
@@ -40,4 +41,5 @@
 | 2026-12-26 16:15 | `npm run test:integration && npm run test:ws50` | Local Node 24.24.0 + Neon `test` | `99eccc2` | PASS | Integration 4/4; WS50: 50 clients × 60 balls = 3000/3000, 0 missing/dup/out-of-order, publish max 5ms (`ge1000ms: 0`), commit max 891ms, max interval 1744ms |
 | 2026-12-26 16:19 | `npm run build --workspace=@krikbuzz/web && npm run test:e2e` | Chromium 161 + Neon `test` | `99eccc2` | PASS (1/1) | `phase2-instrument.spec.ts` |
 | 2026-12-26 16:39 | `npm run typecheck && npm run lint && npm run test:unit && npm run test:contract && npm run test:integration && npm run build` | Local Node 24.24.0 + Neon `test` | `a364a19` | PASS (17/17) | Unit 7/7, Contract 5/5, Integration 5/5 (`phase3-predictions.test.ts`) |
-| 2026-12-26 16:45 | `npm run typecheck && npm run lint && npm run test:unit && npm run test:contract && npm run test:integration && npm run build` | Local Node 24.24.0 + Neon `test` | Phase 4 | PASS (19/19) | Unit 7/7, Contract 5/5, Integration 7/7 (`phase4-ai-chat.test.ts` incl. M5, M6, G2) |
+| 2026-12-26 16:45 | `npm run typecheck && npm run lint && npm run test:unit && npm run test:contract && npm run test:integration && npm run build` | Local Node 24.24.0 + Neon `test` | `de3e309` | PASS (19/19) | Unit 7/7, Contract 5/5, Integration 7/7 (`phase4-ai-chat.test.ts` incl. M5, M6, G2) |
+| 2026-12-26 16:48 | `npm run build --workspace=@krikbuzz/web && npm run test:e2e` | Chromium 161 + Neon `test` | Phase 5 | PASS (2/2) | `phase2-instrument.spec.ts` + `phase5-full.spec.ts` (320–1440px, signup, prediction, 2-tab chat, Ask receipt, scorecard, IndexedDB) |

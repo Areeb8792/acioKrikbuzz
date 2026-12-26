@@ -1,0 +1,16 @@
+{
+  "name": "Krikbuzz Live — Match Instrument",
+  "short_name": "Krikbuzz",
+  "description": "Industrial skeuomorphic live T20 cricket match centre with real-time gauges, predictions, fan chat, and grounded AI.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#101216",
+  "theme_color": "#101216",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import type { AskResponse, BallEvent } from '@krikbuzz/contracts';
 import { ApiError, askMatchQuestion, fetchBallBySeq } from '../transport/client.js';
 
@@ -6,6 +6,17 @@ interface AskPanelProps {
   matchId: string;
   balls: BallEvent[];
   onInspectBall: (ball: BallEvent) => void;
+}
+
+interface SpeechRecLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((e: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
 }
 
 const SUGGESTED_QUESTIONS = [
@@ -18,8 +29,49 @@ const SUGGESTED_QUESTIONS = [
 export function AskPanel({ matchId, balls, onInspectBall }: AskPanelProps) {
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AskResponse | null>(null);
+  const recognitionRef = useRef<SpeechRecLike | null>(null);
+
+  const SpeechRecCtor =
+    typeof window !== 'undefined'
+      ? ((window as unknown as { SpeechRecognition?: new () => SpeechRecLike; webkitSpeechRecognition?: new () => SpeechRecLike })
+          .SpeechRecognition ??
+        (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecLike })
+          .webkitSpeechRecognition)
+      : undefined;
+
+  const toggleVoiceAsk = () => {
+    if (!SpeechRecCtor) return;
+    if (listening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setListening(false);
+      return;
+    }
+
+    setError(null);
+    const rec = new SpeechRecCtor();
+    rec.lang = 'en-IN';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (e) => {
+      const transcript = e.results[0]?.[0]?.transcript?.trim();
+      if (transcript) setQuestion(transcript);
+    };
+    rec.onerror = (e) => {
+      setListening(false);
+      if (e.error === 'not-allowed') {
+        setError('Microphone permission denied. Type your question below instead.');
+      } else {
+        setError('Voice capture unavailable; please type your question.');
+      }
+    };
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
+  };
 
   const runAsk = async (q: string) => {
     const trimmed = q.trim();
@@ -85,12 +137,24 @@ export function AskPanel({ matchId, balls, onInspectBall }: AskPanelProps) {
           id="ask-input"
           className="form-input"
           style={{ flex: 1, minWidth: 0 }}
-          placeholder="Ask about top scorer, last over, wickets, extras…"
+          placeholder="Ask about top scorer, last over, wickets, extras… (Press /)"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
           maxLength={300}
           disabled={loading}
         />
+        {SpeechRecCtor && (
+          <button
+            type="button"
+            className="btn-tactile"
+            aria-pressed={listening}
+            aria-label={listening ? 'Stop voice dictation' : 'Push to talk voice question'}
+            title="Push-to-talk Voice Ask (editable transcript)"
+            onClick={toggleVoiceAsk}
+          >
+            {listening ? 'Stop' : 'Mic'}
+          </button>
+        )}
         <button
           type="submit"
           className="btn-tactile btn-brass"

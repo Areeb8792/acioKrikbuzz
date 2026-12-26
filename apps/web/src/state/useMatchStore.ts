@@ -23,6 +23,7 @@ import {
 } from '../transport/client.js';
 import type { MatchReducerState } from '../transport/types.js';
 import { applyBallEventToClientState } from './applyBallToClient.js';
+import { loadPublicScorecardCache, savePublicScorecardCache } from './offlineCache.js';
 
 export type ConnectionStatus =
   | 'connecting'
@@ -91,6 +92,7 @@ export function useMatchStore(matchId = 'demo') {
   const [inningsSummaries, setInningsSummaries] = useState<
     Array<{ cycle: number; innings: number; highlights: InningsSummaryEvent['highlights'] }>
   >([]);
+  const [offlineSavedAt, setOfflineSavedAt] = useState<string | null>(null);
 
   const lastAppliedSeqRef = useRef<number>(0);
   const gapBufferRef = useRef<Map<number, BallEvent>>(new Map());
@@ -164,6 +166,8 @@ export function useMatchStore(matchId = 'demo') {
     setBalls(snap.recentBalls.slice(-MAX_IN_MEMORY_BALLS));
     setLeaderboardVersion(snap.leaderboardVersion);
     setErrorMessage(null);
+    setOfflineSavedAt(null);
+    void savePublicScorecardCache(matchId, snap);
     return snap;
   }, [matchId]);
 
@@ -185,7 +189,15 @@ export function useMatchStore(matchId = 'demo') {
       setBalls((prev) => {
         if (prev.some((b) => b.seq === ball.seq)) return prev;
         const next = [...prev, ball];
-        return next.length > MAX_IN_MEMORY_BALLS ? next.slice(-MAX_IN_MEMORY_BALLS) : next;
+        const trimmed = next.length > MAX_IN_MEMORY_BALLS ? next.slice(-MAX_IN_MEMORY_BALLS) : next;
+        void savePublicScorecardCache(matchId, {
+          match: applied.nextMatch,
+          scoreboard: applied.nextState,
+          recentBalls: trimmed.slice(-60),
+          leaderboardVersion,
+          asOfSeq: ball.seq,
+        });
+        return trimmed;
       });
 
       if (!isRecovery) {
@@ -420,8 +432,21 @@ export function useMatchStore(matchId = 'demo') {
         setLoading(false);
         connectWs();
       })
-      .catch((err) => {
+      .catch(async (err) => {
         if (cancelled) return;
+        const cached = await loadPublicScorecardCache(matchId);
+        if (cached && mountedRef.current && !cancelled) {
+          matchRef.current = cached.match;
+          scoreboardRef.current = cached.scoreboard;
+          lastAppliedSeqRef.current = cached.asOfSeq;
+          setMatch(cached.match);
+          setScoreboard(cached.scoreboard);
+          setBalls(cached.recentBalls);
+          setOfflineSavedAt(cached.savedAt);
+          setLoading(false);
+          setConnectionStatus('offline');
+          return;
+        }
         setLoading(false);
         setConnectionStatus('error');
         setErrorMessage(err instanceof Error ? err.message : 'Unable to load match');
@@ -494,6 +519,7 @@ export function useMatchStore(matchId = 'demo') {
     myPredictions,
     chatMessages,
     inningsSummaries,
+    offlineSavedAt,
     refreshPredictions: () => refreshLeaderboardAndPicks(Boolean(user)),
     retryLoad,
   };
