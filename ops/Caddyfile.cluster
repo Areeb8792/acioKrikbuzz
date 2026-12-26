@@ -1,0 +1,10 @@
+{$DOMAIN:krikbuzz-acio.indiasouthcentral.cloudapp.azure.com} {
+	encode zstd gzip
+
+	reverse_proxy app-1:3001 app-2:3001 {
+		lb_policy least_conn
+		health_uri /api/health
+		health_interval 10s
+		header_up X-Real-IP {remote_host}
+	}
+}

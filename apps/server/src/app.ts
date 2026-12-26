@@ -10,6 +10,11 @@ import { createMatchRouter } from './api/matchRoutes.js';
 import { createPredictionRouter } from './api/predictionRoutes.js';
 import { createChatRouter } from './api/chatRoutes.js';
 import { createAskRouter } from './api/askRoutes.js';
+import { createExternalRouter } from './api/externalRoutes.js';
+import { createPushRouter } from './api/pushRoutes.js';
+import { CricketDataProvider, ExternalMatchService } from './cricket/externalProvider.js';
+import { WebPushService } from './push/pushService.js';
+import type { EventBus } from './realtime/redisBus.js';
 import { FakeTestProvider, GeminiProvider, type LlmProvider } from './ai/provider.js';
 import { ChatModerationService } from './ai/moderation.js';
 import { GroundedAskService } from './ai/askEngine.js';
@@ -23,6 +28,9 @@ export interface AppDependencies {
   getAiMetrics?: () => CommentaryMetrics | null;
   llmProvider?: LlmProvider;
   onBroadcastChat?: (event: ChatEvent) => void;
+  externalService?: ExternalMatchService;
+  pushService?: WebPushService;
+  eventBus?: EventBus | null;
 }
 
 export function createLlmProviderFromConfig(config: ServerConfig): LlmProvider {
@@ -48,6 +56,9 @@ export function createApp({
   getAiMetrics,
   llmProvider,
   onBroadcastChat,
+  externalService,
+  pushService,
+  eventBus,
 }: AppDependencies): Express {
   const app = express();
   app.disable('x-powered-by');
@@ -72,6 +83,16 @@ export function createApp({
   const provider = llmProvider ?? createLlmProviderFromConfig(config);
   const moderation = new ChatModerationService(provider);
   const askService = new GroundedAskService(pool, provider);
+  const extService =
+    externalService ??
+    new ExternalMatchService(pool, new CricketDataProvider(config.cricketDataApiKey ?? ''));
+  const pushSvc =
+    pushService ??
+    new WebPushService(pool, {
+      publicKey: config.vapidPublicKey,
+      privateKey: config.vapidPrivateKey,
+      subject: config.vapidSubject,
+    });
 
   app.get('/api/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
@@ -100,6 +121,8 @@ export function createApp({
           dead: Number(jobCounts.rows[0]?.dead ?? 0),
         },
         aiMetrics: getAiMetrics?.() ?? null,
+        externalProviderConfigured: Boolean(config.cricketDataApiKey && !config.cricketDataApiKey.includes('replace-with')),
+        redisClusterEnabled: Boolean(eventBus),
       });
     } catch (err) {
       res.status(503).json({
@@ -114,9 +137,11 @@ export function createApp({
   app.use('/api/matches', createPredictionRouter(pool, auth));
   app.use(
     '/api/matches',
-    createChatRouter(pool, auth, moderation, (ev) => onBroadcastChat?.(ev)),
+    createChatRouter(pool, auth, moderation, (ev) => onBroadcastChat?.(ev), undefined, eventBus),
   );
   app.use('/api/matches', createAskRouter(askService));
+  app.use('/api/external', createExternalRouter(extService));
+  app.use('/api/push', createPushRouter(pushSvc, auth));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found' });

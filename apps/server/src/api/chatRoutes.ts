@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 import { ChatRequestSchema, type ChatEvent } from '@krikbuzz/contracts';
 import type { AuthenticatedRequest, createAuthMiddleware } from '../auth/middleware.js';
 import type { ChatModerationService } from '../ai/moderation.js';
+import type { EventBus } from '../realtime/redisBus.js';
 
 export class RollingRateLimiter {
   private readonly hits = new Map<string, number[]>();
@@ -46,6 +47,7 @@ export function createChatRouter(
   moderation: ChatModerationService,
   onBroadcastChat: (event: ChatEvent) => void,
   limiter = new RollingRateLimiter(5, 10000),
+  eventBus?: EventBus | null,
 ): Router {
   const router = Router();
 
@@ -105,7 +107,10 @@ export function createChatRouter(
     }
 
     // 1. Atomic rolling rate limit (5 attempts / 10s per user per match) BEFORE moderation
-    const rate = limiter.consume(`${matchId}:${user.id}`);
+    const rlKey = `${matchId}:${user.id}`;
+    const rate = eventBus
+      ? await eventBus.consumeRateLimit(rlKey, 5, 10000).catch(() => limiter.consume(rlKey))
+      : limiter.consume(rlKey);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(rate.retryAfterSec));
       res.status(429).json({

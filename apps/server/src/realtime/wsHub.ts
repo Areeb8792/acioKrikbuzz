@@ -12,6 +12,7 @@ export interface WsHubOptions {
   reconcileIntervalMs?: number;
   allowedOrigin?: string;
   onBeforeReplayBatch?: (info: { matchId: string; since: number; highWaterMark: number }) => Promise<void>;
+  onBroadcast?: ((event: WsServerEvent) => void) | undefined;
 }
 
 interface Subscriber {
@@ -107,7 +108,7 @@ export class WsHub {
     return this.lastPublishedSeq.get(matchId) ?? 0;
   }
 
-  broadcast(event: WsServerEvent): void {
+  broadcast(event: WsServerEvent, fromCluster = false): void {
     const matchId = event.matchId;
     const json = JSON.stringify(event);
     const room = this.rooms.get(matchId);
@@ -117,6 +118,10 @@ export class WsHub {
       if (event.seq > prev) {
         this.lastPublishedSeq.set(matchId, event.seq);
       }
+    }
+
+    if (!fromCluster && this.options.onBroadcast) {
+      this.options.onBroadcast(event);
     }
 
     if (!room || room.size === 0) return;

@@ -28,6 +28,11 @@ export interface ServerConfig {
   adminBootstrapEmail: string | undefined;
   adminBootstrapPassword: string | undefined;
   adminBootstrapName: string;
+  cricketDataApiKey?: string | undefined;
+  redisUrl?: string | undefined;
+  vapidPublicKey?: string | undefined;
+  vapidPrivateKey?: string | undefined;
+  vapidSubject?: string | undefined;
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
@@ -90,5 +95,10 @@ export function loadConfig(): ServerConfig {
     adminBootstrapEmail: process.env.ADMIN_BOOTSTRAP_EMAIL,
     adminBootstrapPassword: process.env.ADMIN_BOOTSTRAP_PASSWORD,
     adminBootstrapName: process.env.ADMIN_BOOTSTRAP_NAME ?? 'Match Referee',
+    cricketDataApiKey: process.env.CRICKETDATA_API_KEY,
+    redisUrl: process.env.REDIS_URL,
+    vapidPublicKey: process.env.VAPID_PUBLIC_KEY,
+    vapidPrivateKey: process.env.VAPID_PRIVATE_KEY,
+    vapidSubject: process.env.VAPID_SUBJECT,
   };
 }
