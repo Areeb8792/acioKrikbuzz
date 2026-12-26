@@ -15,6 +15,7 @@ import { AskPanel } from './components/AskPanel.js';
 import { AuthModal } from './components/AuthModal.js';
 import { MatchesDiscoveryView } from './components/MatchesDiscoveryView.js';
 import { PushAlertsControl } from './components/PushAlertsControl.js';
+import { WatchLiveView } from './components/WatchLiveView.js';
 
 function playSoftInstrumentClick(isWicket: boolean, isBoundary: boolean) {
   try {
@@ -415,6 +416,16 @@ export function App() {
                 onSelectDemo={() => setActiveTab('match')}
               />
             )}
+
+            {activeTab === 'watch' && (
+              <WatchLiveView
+                user={user}
+                isOffline={connectionStatus === 'offline'}
+                onRequireAuthChat={handleRequireAuthChat}
+                onAuthExpired={handleAuthExpired}
+                onOpenDemo={() => setActiveTab('match')}
+              />
+            )}
           </>
         )}
       </main>
@@ -427,11 +438,12 @@ export function App() {
         {(
           [
             { id: 'match', label: 'Live' },
+            { id: 'watch', label: 'Watch' },
             { id: 'scorecard', label: 'Card' },
             { id: 'predictions', label: 'Predict' },
             { id: 'chat', label: 'Chat' },
             { id: 'ask', label: 'Ask' },
-            { id: 'matches', label: 'Matches' },
+            { id: 'matches', label: 'More' },
           ] as const
         ).map((item) => (
           <button

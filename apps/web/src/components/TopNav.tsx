@@ -1,7 +1,7 @@
 import type { UserPublic } from '@krikbuzz/contracts';
 import type { ConnectionStatus } from '../state/useMatchStore.js';
 
-export type ActiveTab = 'match' | 'scorecard' | 'predictions' | 'chat' | 'ask' | 'matches';
+export type ActiveTab = 'match' | 'watch' | 'scorecard' | 'predictions' | 'chat' | 'ask' | 'matches';
 
 interface TopNavProps {
   activeTab: ActiveTab;
@@ -23,6 +23,7 @@ const CONNECTION_LABELS: Record<ConnectionStatus, string> = {
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
   { id: 'match', label: 'Match' },
+  { id: 'watch', label: 'Watch Live' },
   { id: 'scorecard', label: 'Scorecard' },
   { id: 'predictions', label: 'Predictions' },
   { id: 'chat', label: 'Chat' },

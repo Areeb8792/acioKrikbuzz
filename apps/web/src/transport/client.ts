@@ -278,6 +278,95 @@ export function unsubscribePush(endpoint: string): Promise<{ removed: boolean }>
   });
 }
 
+export type BroadcastProviderKind = 'youtube' | 'official_board' | 'external_link';
+export type BroadcastStatus = 'live' | 'scheduled' | 'completed' | 'unavailable' | 'restricted';
+export type BroadcastContentKind = 'live_stream' | 'highlights' | 'replay';
+
+export interface CuratedBroadcast {
+  id: string;
+  externalMatchId: string;
+  provider: BroadcastProviderKind;
+  sourceName: string;
+  channelHandle: string | null;
+  videoId: string | null;
+  embedUrl: string | null;
+  officialUrl: string;
+  title: string;
+  matchTitle: string;
+  competition: string | null;
+  teams: string[];
+  status: BroadcastStatus;
+  kind: BroadcastContentKind;
+  isEmbeddable: boolean;
+  scheduledStart: string | null;
+  verifiedAt: string;
+  isFeatured: boolean;
+}
+
+export interface FanPreferences {
+  favouriteTeams: string[];
+  notifyMatchStart: boolean;
+}
+
+export function fetchBroadcasts(filters: { status?: string; kind?: string; q?: string; team?: string } = {}): Promise<{
+  broadcasts: CuratedBroadcast[];
+}> {
+  const qs = new URLSearchParams();
+  if (filters.status && filters.status !== 'all') qs.set('status', filters.status);
+  if (filters.kind && filters.kind !== 'all') qs.set('kind', filters.kind);
+  if (filters.q && filters.q.trim()) qs.set('q', filters.q.trim());
+  if (filters.team && filters.team.trim()) qs.set('team', filters.team.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson(`/api/broadcasts${suffix}`);
+}
+
+export function fetchBroadcastDetail(id: string): Promise<{
+  broadcast: CuratedBroadcast;
+  externalMatch: ExternalMatchSummary | null;
+}> {
+  return requestJson(`/api/broadcasts/${encodeURIComponent(id)}`);
+}
+
+export function upsertAdminBroadcast(payload: {
+  id?: string;
+  externalMatchId: string;
+  provider: BroadcastProviderKind;
+  sourceName: string;
+  channelHandle?: string;
+  videoIdOrUrl?: string;
+  embedUrl?: string;
+  officialUrl: string;
+  title: string;
+  matchTitle: string;
+  competition?: string;
+  teams?: string[];
+  status: BroadcastStatus;
+  kind: BroadcastContentKind;
+  isEmbeddable?: boolean;
+  scheduledStart?: string | null;
+  isFeatured?: boolean;
+}): Promise<{ broadcast: CuratedBroadcast }> {
+  return requestJson('/api/admin/broadcasts', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchFanPreferences(clientId: string): Promise<FanPreferences> {
+  return requestJson(`/api/preferences?clientId=${encodeURIComponent(clientId)}`);
+}
+
+export function saveFanPreferences(payload: {
+  clientId: string;
+  favouriteTeams: string[];
+  notifyMatchStart: boolean;
+}): Promise<FanPreferences> {
+  return requestJson('/api/preferences', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function buildWsUrl(matchId: string, sinceSeq: number): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${sinceSeq}`;
