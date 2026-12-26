@@ -2,20 +2,21 @@
 
 ## 1. System Overview
 
-Krikbuzz Live packages the built React/Vite SPA, Express HTTP API, and raw `ws` WebSocket server behind a **single HTTPS/WSS origin**.
+Krikbuzz Live packages the built React/Vite SPA, Express HTTP API, and raw `ws` WebSocket server behind a **single HTTPS/WSS origin** on Azure (`vm-algions-staging`, `Standard_B1ms`, `krikbuzz-acio.indiasouthcentral.cloudapp.azure.com`) using [ops/docker-compose.prod.yml](ops/docker-compose.prod.yml) and [ops/Caddyfile](ops/Caddyfile). Development and test suites run against Neon PostgreSQL 17, while production runs on container-local persistent PostgreSQL 17 inside a private Docker bridge network (`5432` never exposed publicly):
 
 ```text
 Browser (SPA + IndexedDB + SW)
    │
-   ├── HTTPS /api/* ──► Express Router (Auth, Matches, Predictions, Chat, Ask)
-   │                         │
-   └── WSS   /ws    ──► WsHub (match rooms, replay-before-live, heartbeats)
-                             ▲
-                             │ commit-before-publish
-                     DemoSimulator (2s monotonic loop)
-                             │
-                             ▼
-                     PostgreSQL 17 (Neon)
+   ├── HTTPS /api/* ──► Caddy 2 (Let's Encrypt TLS, HTTP/2 & /ws upgrade, 128 MiB limit)
+   └── WSS   /ws            │
+                            ▼
+                     Express + WsHub (prebuilt GHCR image, 512 MiB limit, --max-old-space-size=320)
+                            ▲
+                            │ commit-before-publish
+                    DemoSimulator (2s monotonic loop)
+                            │
+                            ▼
+                     PostgreSQL 17 (Prod: container-local persistent krikbuzz_pgdata, 512 MiB limit; Dev/Test: Neon)
                        ├── matches (single-row lock + snapshot JSONB)
                        ├── balls (append-only, PK (match_id, seq))
                        ├── overs, innings, predictions, chat_messages

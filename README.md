@@ -4,27 +4,27 @@ A real-time T20 cricket match centre built with an industrial skeuomorphic Match
 
 ## Project Status
 
-- **Local & Live AI Verification:** Complete across Phases 0–8 (unit, contract, PostgreSQL integration on Neon `test` branch, 50-client WS load proof, Playwright E2E across `320px–1440px`, live Gemini 3.5/3.8 smoke tests, and 60s sustained live Gemini throughput audit).
-- **Isolated Production Database:** Neon PostgreSQL 17 `production` branch (`br-bold-fire-bsq32sy5`) migrated (`001_init.sql`) and clean-seeded.
+- **Live Production URL:** [https://krikbuzz-acio.indiasouthcentral.cloudapp.azure.com](https://krikbuzz-acio.indiasouthcentral.cloudapp.azure.com) (Azure `vm-algions-staging`, `Standard_B1ms`, India South Central, Caddy 2 Let's Encrypt HTTPS/WSS, container-local persistent PostgreSQL 17, prebuilt GHCR image [`ghcr.io/areeb8792/aciokrikbuzz/app:latest`](https://github.com/Areeb8792/acioKrikbuzz/pkgs/container/aciokrikbuzz%2Fapp)).
+- **Local, Test & CI Verification:** Passing across Phases 0–8 (unit, contract, PostgreSQL integration on Neon `test` branch, external 50-client WSS load proof on the live Azure origin `max 235 ms`, Playwright E2E + live incognito offline/desktop/mobile checks, live Gemini 3.5/3.8 smoke & 60s sustained throughput audit, GitHub Actions CI + GHCR publish).
+- **Development & Test Databases:** Neon PostgreSQL 17 (`main` `krikbuzz_dev` & isolated `test` `br-flat-union-bsjizubh`) unchanged; production uses container-local PostgreSQL 17 (`krikbuzz-postgres` inside Docker bridge network, zero public DB exposure) with automated daily `pg_dump` backups.
 - **Public Repository:** [github.com/Areeb8792/acioKrikbuzz](https://github.com/Areeb8792/acioKrikbuzz).
-- **Live Public Deployment:** Pending host authorization & final external acceptance audit (Docker & Nginx TLS proxy templates provided in [ops/](ops/)).
-- Detailed checklist, screenshots ([docs/evidence/](docs/evidence/)), and timestamped evidence: [docs/STATUS.md](docs/STATUS.md).
+- Detailed checklist, production screenshots ([docs/evidence/](docs/evidence/)), and timestamped evidence: [docs/STATUS.md](docs/STATUS.md).
 
 ## Feature Matrix
 
 | ID | Requirement | Status | Implementation |
 |---|---|---|---|
-| M1 | Auth & RBAC (`fan`/`admin`) | Local Pass | `scrypt` password hashing, HS256 JWT (`jose`), server-enforced roles, signup role-escalation rejection (`403`) |
-| M2 | Durable live feed & pure reducer | Local Pass | Pure integer-arithmetic T20 reducer, `SELECT ... FOR UPDATE` monotonic `seq`, `GET /api/matches/:id/balls?since=` |
-| M3 | Realtime WS + replay-before-live | Local Pass | Raw `ws` at `/ws?matchId=&since=`, register-before-HWM buffering, durable head reconciliation, 50-client proof |
-| M4 | Predictions & live leaderboard | Local Pass | Shared `matches` row lock, first-delivery lock (incl. wides), `10/3/0` scoring, WS `leaderboard` broadcast |
-| M5 | Fan chat, 429 rate limit, 422 moderation | Local Pass | Rolling 5/10s limiter (`429`), deterministic + AI moderation (`422`), fail-closed `503` on outage |
-| M6 | Non-blocking AI commentary & grounded Ask | Local Pass (Live Gemini Verified) | Lease-based `ai_jobs` worker, 6-ball coalescing batches, validated exact-fact-set cache, closed Ask intents + parameterized SQL + Ball Receipt citations |
-| M7 | Responsive UX, a11y, tests, docs | Local Pass | `320px–1440px` zero overflow, self-hosted fonts, `Escape`/focus management, `prefers-reduced-motion` |
+| M1 | Auth & RBAC (`fan`/`admin`) | Live Verified | `scrypt` password hashing, HS256 JWT (`jose`), server-enforced roles, signup role-escalation rejection (`403`) |
+| M2 | Durable live feed & pure reducer | Live Verified | Pure integer-arithmetic T20 reducer, `SELECT ... FOR UPDATE` monotonic `seq`, `GET /api/matches/:id/balls?since=` |
+| M3 | Realtime WS + replay-before-live | Live Verified | Raw `ws` at `/ws?matchId=&since=`, register-before-HWM buffering, CSWSH `403`, external 50-client WSS proof (`3000/3000`, `max 235 ms`) |
+| M4 | Predictions & live leaderboard | Live Verified | Shared `matches` row lock, first-delivery lock (incl. wides), `10/3/0` scoring, WS `leaderboard` broadcast |
+| M5 | Fan chat, 429 rate limit, 422 moderation | Live Verified | Rolling 5/10s limiter (`429`), deterministic + Gemini moderation (`422`), fail-closed `503` on outage |
+| M6 | Non-blocking AI commentary & grounded Ask | Live Verified | Lease-based `ai_jobs` worker, 6-ball coalescing batches, validated exact-fact-set cache, closed Ask intents + parameterized SQL + Ball Receipt citations |
+| M7 | Responsive UX, a11y, tests, docs | Live Verified | `320px–1440px` zero overflow, self-hosted fonts (`data:` CSP), `Escape`/focus management, `prefers-reduced-motion` |
 | G1 | Two-instance Redis WS scaling | Deferred | Architecture documented; deferred to protect core stability |
-| G2 | Grounded innings summary (3 highlights) | Local Pass | Idempotent per `(match_id, cycle, innings_no)` with supporting ball/over citations |
-| B1 | Offline PWA scorecard | Local Pass | `sw.js` shell cache + IndexedDB public scorecard cache (`Offline · last updated ...`), auth/tokens excluded |
-| B2 | Voice Ask (push-to-talk) | Local Pass | Feature-detected `SpeechRecognition` with editable transcript & text fallback |
+| G2 | Grounded innings summary (3 highlights) | Live Verified | Idempotent per `(match_id, cycle, innings_no)` with supporting ball/over citations |
+| B1 | Offline PWA scorecard | Live Verified | `sw.js` (`cacheShellAndAssets`) + IndexedDB public scorecard cache verified in incognito reload (`7,260` chars) |
+| B2 | Voice Ask (push-to-talk) | Live Verified | Feature-detected `SpeechRecognition` with editable transcript & text fallback |
 | B3 | Wicket push notifications | Deferred | Omitted in favor of Offline PWA Scorecard & Voice Ask |
 
 ## Quickstart (Local Development)
