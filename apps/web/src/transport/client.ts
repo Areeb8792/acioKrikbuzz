@@ -1,6 +1,9 @@
 import type {
+  AskResponse,
   AuthResponse,
   BallEvent,
+  ChatEvent,
+  InningsSummaryEvent,
   LeaderboardResponse,
   MatchSummary,
   PredictionBucket,
@@ -144,6 +147,53 @@ export function submitPrediction(
       body: JSON.stringify(payload),
     },
   );
+}
+
+export function fetchBallBySeq(matchId: string, seq: number): Promise<{ ball: BallEvent }> {
+  return requestJson<{ ball: BallEvent }>(
+    `/api/matches/${encodeURIComponent(matchId)}/balls/${seq}`,
+  );
+}
+
+export function fetchChatMessages(matchId = 'demo'): Promise<{ messages: ChatEvent[] }> {
+  return requestJson<{ messages: ChatEvent[] }>(
+    `/api/matches/${encodeURIComponent(matchId)}/chat`,
+  );
+}
+
+export function sendChatMessage(
+  matchId: string,
+  payload: { text: string; clientNonce?: string },
+): Promise<{ message: ChatEvent }> {
+  return requestJson<{ message: ChatEvent }>(
+    `/api/matches/${encodeURIComponent(matchId)}/chat`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function askMatchQuestion(matchId: string, question: string): Promise<AskResponse> {
+  return requestJson<AskResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/ask`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    },
+  );
+}
+
+export function fetchInningsSummaries(matchId = 'demo'): Promise<{
+  summaries: Array<{
+    cycle: number;
+    innings: number;
+    highlights: InningsSummaryEvent['highlights'];
+    model: string | null;
+    generatedAt: string;
+  }>;
+}> {
+  return requestJson(`/api/matches/${encodeURIComponent(matchId)}/summaries`);
 }
 
 export function buildWsUrl(matchId: string, sinceSeq: number): string {

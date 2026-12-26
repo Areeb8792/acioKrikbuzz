@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
 import dotenv from 'dotenv';
 import path from 'node:path';
-import { createPool } from '../../apps/server/src/db/pool.js';
+import { createPool, waitForDatabase } from '../../apps/server/src/db/pool.js';
 import { runMigrations } from '../../apps/server/src/db/migrate.js';
 import { DEMO_MATCH_ID, ensureDemoMatchSeeded } from '../../apps/server/src/db/seed.js';
 import { hashPassword } from '../../apps/server/src/auth/password.js';
@@ -25,6 +25,7 @@ describe.skipIf(!canRunDbTests)('Phase 1 Core Integration (Isolated Test DB)', (
 
   beforeAll(async () => {
     pool = createPool(testDbUrl!);
+    await waitForDatabase(pool);
     await runMigrations(pool);
 
     // Clean isolated test DB tables before running Phase 1 suite

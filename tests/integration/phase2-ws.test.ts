@@ -5,7 +5,7 @@ import { WebSocket } from 'ws';
 import dotenv from 'dotenv';
 import path from 'node:path';
 import type { BallEvent } from '@krikbuzz/contracts';
-import { createPool } from '../../apps/server/src/db/pool.js';
+import { createPool, waitForDatabase } from '../../apps/server/src/db/pool.js';
 import { runMigrations } from '../../apps/server/src/db/migrate.js';
 import { DEMO_MATCH_ID, ensureDemoMatchSeeded } from '../../apps/server/src/db/seed.js';
 import { createApp } from '../../apps/server/src/app.js';
@@ -53,6 +53,7 @@ describe.skipIf(!canRunDbTests)('Phase 2 WebSocket Replay-Before-Live & Concurre
 
   beforeAll(async () => {
     pool = createPool(testDbUrl!);
+    await waitForDatabase(pool);
     await runMigrations(pool);
     await pool.query('TRUNCATE users, matches CASCADE');
     await ensureDemoMatchSeeded(pool);
@@ -104,7 +105,10 @@ describe.skipIf(!canRunDbTests)('Phase 2 WebSocket Replay-Before-Live & Concurre
   afterAll(async () => {
     await simulator?.stop();
     await wsHub?.close();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
     await pool?.end();
   });
 

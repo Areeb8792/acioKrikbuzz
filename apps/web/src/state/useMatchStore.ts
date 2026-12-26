@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BallEvent,
+  ChatEvent,
+  InningsSummaryEvent,
   LeaderboardEntry,
   MatchSummary,
   UserPublic,
@@ -9,7 +11,9 @@ import type {
 import {
   buildWsUrl,
   fetchBallsSince,
+  fetchChatMessages,
   fetchCurrentUser,
+  fetchInningsSummaries,
   fetchLeaderboard,
   fetchMyPredictions,
   fetchSnapshot,
@@ -83,6 +87,10 @@ export function useMatchStore(matchId = 'demo') {
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [leaderboardScope, setLeaderboardScope] = useState<string>('Cumulative Demo Leaderboard');
   const [myPredictions, setMyPredictions] = useState<PredictionRecord[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatEvent[]>([]);
+  const [inningsSummaries, setInningsSummaries] = useState<
+    Array<{ cycle: number; innings: number; highlights: InningsSummaryEvent['highlights'] }>
+  >([]);
 
   const lastAppliedSeqRef = useRef<number>(0);
   const gapBufferRef = useRef<Map<number, BallEvent>>(new Map());
@@ -117,11 +125,23 @@ export function useMatchStore(matchId = 'demo') {
 
   const refreshLeaderboardAndPicks = useCallback(async (hasUser: boolean) => {
     try {
-      const lb = await fetchLeaderboard(matchId);
+      const [lb, chatRes, sumRes] = await Promise.all([
+        fetchLeaderboard(matchId),
+        fetchChatMessages(matchId),
+        fetchInningsSummaries(matchId),
+      ]);
       if (mountedRef.current) {
         setLeaderboard(lb.entries);
         setLeaderboardVersion(lb.version);
         setLeaderboardScope(lb.scope);
+        setChatMessages(chatRes.messages);
+        setInningsSummaries(
+          sumRes.summaries.map((s) => ({
+            cycle: s.cycle,
+            innings: s.innings,
+            highlights: s.highlights,
+          })),
+        );
       }
       if (hasUser) {
         const mine = await fetchMyPredictions(matchId);
@@ -327,6 +347,26 @@ export function useMatchStore(matchId = 'demo') {
           );
           return;
         }
+        if (parsed.type === 'chat') {
+          setChatMessages((prev) => {
+            if (prev.some((m) => m.messageId === parsed.messageId)) return prev;
+            return [...prev, parsed].slice(-80);
+          });
+          return;
+        }
+        if (parsed.type === 'innings_summary') {
+          setInningsSummaries((prev) => {
+            const exists = prev.some(
+              (s) => s.cycle === parsed.cycle && s.innings === parsed.innings,
+            );
+            if (exists) return prev;
+            return [
+              { cycle: parsed.cycle, innings: parsed.innings, highlights: parsed.highlights },
+              ...prev,
+            ].slice(0, 4);
+          });
+          return;
+        }
         if (parsed.type === 'leaderboard') {
           setLeaderboard(parsed.entries);
           setLeaderboardVersion(parsed.version);
@@ -452,6 +492,8 @@ export function useMatchStore(matchId = 'demo') {
     leaderboard,
     leaderboardScope,
     myPredictions,
+    chatMessages,
+    inningsSummaries,
     refreshPredictions: () => refreshLeaderboardAndPicks(Boolean(user)),
     retryLoad,
   };

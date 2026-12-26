@@ -13,11 +13,11 @@
 | M2 | Live feed, pure reducer, durable sequence, REST replay | Local Pass (Phase 2) | Untested | Verified scoring fixtures, durable commit, restart, `/balls?since=`, & live UI |
 | M3 | Realtime WSS fan-out (<1s), 50-client proof, reconnect replay | Local Pass (Phase 2) | Untested | 50-client local proof: 3000/3000 deliveries, 0 missing/dup/out-of-order, max publish latency 5ms, max commit latency 891ms; public origin proof pending deployment |
 | M4 | Predictions, first-ball lock, scoring (10/3/0), leaderboard | Local Pass (Phase 3) | Untested | Verified concurrent duplicate race (1x 201, 4x 409), first-wide lock, 10/3/0 scoring, WS broadcast, early-innings partial settle & unstarted void |
-| M5 | Fan chat, 5/10s rate limit (429), AI moderation (422) | Untested | Untested | Planned in Phase 4 |
-| M6 | AI commentary (non-blocking) & grounded Ask the match | Blocked (no `LLM_API_KEY` yet) | Untested | Deterministic adapter & tests in Phase 4; live Gemini smoke awaits key |
-| M7 | UX, mobile/desktop responsiveness, a11y, tests, docs | Local Pass (Phase 2) | Untested | Verified 320–1440px zero overflow, dual-tab live sync, Ball Receipt Escape/focus, reconnect recap |
+| M5 | Fan chat, 5/10s rate limit (429), AI moderation (422) | Local Pass (Phase 4) | Untested | Verified WS broadcast, cricket idiom allowance, 422 abuse/XSS block, 429 6th-in-10s limit, 503 outage safety |
+| M6 | AI commentary (non-blocking) & grounded Ask the match | Local Pass (Fake) / Live Pending `LLM_API_KEY` | Untested | Verified commentary worker, adversarial grounding, citations, Hinglish & refusal; live Gemini smoke test ready in `tests/ai/live-gemini.test.ts` |
+| M7 | UX, mobile/desktop responsiveness, a11y, tests, docs | Local Pass (Phase 2) | Untested | Finishing full polish, PWA offline scorecard & final a11y audit in Phase 5 |
 | G1 | Two-instance WS scaling with Redis pub/sub | Deferred | Untested | Optional after M1–M7 |
-| G2 | AI innings summary (3 grounded highlights) | Untested | Untested | Planned after M1–M7 |
+| G2 | AI innings summary (3 grounded highlights) | Local Pass (Phase 4) | Untested | Verified idempotent 3-highlight innings summary generation & UI rendering |
 | B1 | Offline PWA scorecard (IndexedDB + Service Worker) | Untested | Untested | Primary bonus candidate |
 | B2 | Voice Ask (push-to-talk) | Untested | Untested | Optional bonus |
 | B3 | Wicket push notifications | Untested | Untested | Optional bonus |
@@ -28,7 +28,8 @@
 - **Phase 1 (Core):** Completed (`9d308a1`) — Versioned SQL migration `001_init.sql` applied to Neon `main` and `test`; demo match & disposable fan accounts seeded; `scrypt` + `jose` HS256 auth/RBAC; pure cricket reducer (`applyDelivery`) + non-overlapping `DemoSimulator` transaction loop.
 - **Phase 2 (Live Slice & Match Instrument UI):** Completed — Resilient DB startup retry (`waitForDatabase`), `/ws` hub with replay-before-live high-water mark buffering & durable head reconciliation, single-origin Express SPA serving, React/Vite Concept 03 Match Instrument UI (`320px–1440px`), Ball Receipt modal, Over Brass Strip, Ball Feed, Scorecard, and Reconnect Recap.
 - **Phase 3 (Predictions & Leaderboard):** Completed — `POST /api/matches/:id/predictions` (shared `matches` row lock, server cycle derivation, stale cycle guard, first-ball lock, unique constraint), `GET /api/matches/:id/leaderboard`, `GET /api/matches/:id/predictions/me`, single-CTE delivery commit optimization, tactile `PredictionsPanel` + live leaderboard + auth intent preservation.
-- **Phase 4 (AI & Chat):** In progress.
+- **Phase 4 (AI & Chat):** Completed — `GeminiProvider` + `FakeTestProvider`, lease-based `CommentaryWorker` with exact-fact-set caching & grounding check, `ChatModerationService` (deterministic + LLM allow/block + 503 fail-closed), rolling 5/10s rate limiter (`429`), `GroundedAskService` (English + Hinglish + prompt-injection refusal + citations), G2 innings highlights, `ChatPanel` & `AskPanel` UI.
+- **Phase 5 (Finish Instrument, PWA & Polish):** In progress.
 
 ## Verification Evidence Log
 
@@ -38,4 +39,5 @@
 | 2026-12-26 15:58 | `npm run typecheck && npm run lint && npm run test:unit && npm run test:contract && npm run test:integration` | Local Node 24.24.0 + Neon `test` | `9d308a1` | PASS (14/14) | Unit 7/7, Contract 5/5, Integration 2/2 |
 | 2026-12-26 16:15 | `npm run test:integration && npm run test:ws50` | Local Node 24.24.0 + Neon `test` | `99eccc2` | PASS | Integration 4/4; WS50: 50 clients × 60 balls = 3000/3000, 0 missing/dup/out-of-order, publish max 5ms (`ge1000ms: 0`), commit max 891ms, max interval 1744ms |
 | 2026-12-26 16:19 | `npm run build --workspace=@krikbuzz/web && npm run test:e2e` | Chromium 161 + Neon `test` | `99eccc2` | PASS (1/1) | `phase2-instrument.spec.ts` |
-| 2026-12-26 16:39 | `npm run typecheck && npm run lint && npm run test:unit && npm run test:contract && npm run test:integration && npm run build` | Local Node 24.24.0 + Neon `test` | Phase 3 | PASS (17/17) | Unit 7/7, Contract 5/5, Integration 5/5 (`phase3-predictions.test.ts`), production build clean |
+| 2026-12-26 16:39 | `npm run typecheck && npm run lint && npm run test:unit && npm run test:contract && npm run test:integration && npm run build` | Local Node 24.24.0 + Neon `test` | `a364a19` | PASS (17/17) | Unit 7/7, Contract 5/5, Integration 5/5 (`phase3-predictions.test.ts`) |
+| 2026-12-26 16:45 | `npm run typecheck && npm run lint && npm run test:unit && npm run test:contract && npm run test:integration && npm run build` | Local Node 24.24.0 + Neon `test` | Phase 4 | PASS (19/19) | Unit 7/7, Contract 5/5, Integration 7/7 (`phase4-ai-chat.test.ts` incl. M5, M6, G2) |

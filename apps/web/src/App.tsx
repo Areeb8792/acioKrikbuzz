@@ -10,6 +10,8 @@ import { BallFeed } from './components/BallFeed.js';
 import { BallReceiptModal } from './components/BallReceiptModal.js';
 import { ScorecardView } from './components/ScorecardView.js';
 import { PredictionsPanel } from './components/PredictionsPanel.js';
+import { ChatPanel } from './components/ChatPanel.js';
+import { AskPanel } from './components/AskPanel.js';
 import { AuthModal } from './components/AuthModal.js';
 
 function playSoftInstrumentClick(isWicket: boolean, isBoundary: boolean) {
@@ -50,6 +52,8 @@ export function App() {
     leaderboard,
     leaderboardScope,
     myPredictions,
+    chatMessages,
+    inningsSummaries,
     refreshPredictions,
     retryLoad,
   } = useMatchStore('demo');
@@ -57,6 +61,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('match');
   const [selectedBall, setSelectedBall] = useState<BallEvent | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
+  const [chatDraft, setChatDraft] = useState('');
   const [pendingPredictionIntent, setPendingPredictionIntent] = useState<{
     cycle: number;
     innings: number;
@@ -229,31 +234,47 @@ export function App() {
                       onSubmitted={() => void refreshPredictions()}
                     />
 
-                    <section className="panel" aria-label="Fan chat and Ask match shortcuts">
-                      <div className="panel-header">
-                        <h2 className="panel-title">Match Desk</h2>
-                      </div>
-                      <div style={{ display: 'flex', gap: 8 }}>
-                        <button
-                          type="button"
-                          className="btn-tactile"
-                          style={{ flex: 1 }}
-                          onClick={() => setActiveTab('chat')}
-                        >
-                          Fan Chat
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-tactile"
-                          style={{ flex: 1 }}
-                          onClick={() => setActiveTab('ask')}
-                        >
-                          Ask Match
-                        </button>
-                      </div>
-                    </section>
+                    <AskPanel
+                      matchId={match.id}
+                      balls={balls}
+                      onInspectBall={setSelectedBall}
+                    />
+
+                    <ChatPanel
+                      matchId={match.id}
+                      messages={chatMessages}
+                      user={user}
+                      draft={chatDraft}
+                      onDraftChange={setChatDraft}
+                      isOffline={connectionStatus === 'offline'}
+                      onRequireAuth={() => setAuthOpen(true)}
+                    />
                   </aside>
                 </div>
+
+                {inningsSummaries.length > 0 && (
+                  <section className="panel" style={{ marginTop: 14 }} aria-label="Innings highlights">
+                    <div className="panel-header">
+                      <h2 className="panel-title">Innings Highlights (Grounded Summary)</h2>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      {inningsSummaries.slice(0, 2).map((sum) => (
+                        <div key={`${sum.cycle}-${sum.innings}`} className="receipt-cell">
+                          <div style={{ fontWeight: 700, color: 'var(--brass-edge)', marginBottom: 4 }}>
+                            Cycle #{sum.cycle} · Innings {sum.innings}
+                          </div>
+                          <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--ivory)', fontSize: '0.86rem' }}>
+                            {sum.highlights.map((h, i) => (
+                              <li key={i} style={{ marginBottom: 3 }}>
+                                {h.text}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
               </>
             )}
 
@@ -278,21 +299,23 @@ export function App() {
             )}
 
             {activeTab === 'chat' && (
-              <section className="panel">
-                <h2 className="panel-title">Fan Chat</h2>
-                <p style={{ color: 'var(--secondary)' }}>
-                  Rate-limited & AI-moderated match chat will be connected in Phase 4.
-                </p>
-              </section>
+              <ChatPanel
+                matchId={match.id}
+                messages={chatMessages}
+                user={user}
+                draft={chatDraft}
+                onDraftChange={setChatDraft}
+                isOffline={connectionStatus === 'offline'}
+                onRequireAuth={() => setAuthOpen(true)}
+              />
             )}
 
             {activeTab === 'ask' && (
-              <section className="panel">
-                <h2 className="panel-title">Ask the Match</h2>
-                <p style={{ color: 'var(--secondary)' }}>
-                  Grounded Q&A with database citations will be connected in Phase 4.
-                </p>
-              </section>
+              <AskPanel
+                matchId={match.id}
+                balls={balls}
+                onInspectBall={setSelectedBall}
+              />
             )}
           </>
         )}

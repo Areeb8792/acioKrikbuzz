@@ -181,6 +181,57 @@ export function createMatchRouter(
     res.status(200).json({ balls });
   });
 
+  router.get('/:id/balls/:seq', async (req, res) => {
+    const matchId = String(req.params.id ?? '');
+    const seq = parseNonNegativeSeq(req.params.seq);
+    if (seq === null || seq <= 0) {
+      res.status(400).json({ error: 'Delivery seq must be a positive integer' });
+      return;
+    }
+
+    const resRows = await pool.query<BallRow>(
+      `SELECT b.*, bc.text AS ai_commentary, bc.source AS ai_source
+       FROM balls b
+       LEFT JOIN ball_commentary bc ON bc.match_id = b.match_id AND bc.seq = b.seq
+       WHERE b.match_id = $1 AND b.seq = $2`,
+      [matchId, seq],
+    );
+    const row = resRows.rows[0];
+    if (!row) {
+      res.status(404).json({ error: `Delivery seq ${seq} not found for match ${matchId}` });
+      return;
+    }
+
+    res.status(200).json({ ball: mapBallRowToEvent(row) });
+  });
+
+  router.get('/:id/summaries', async (req, res) => {
+    const matchId = String(req.params.id ?? '');
+    const rows = await pool.query<{
+      cycle: number;
+      innings_no: number;
+      highlights_json: unknown;
+      model: string | null;
+      generated_at: Date;
+    }>(
+      `SELECT cycle, innings_no, highlights_json, model, generated_at
+       FROM innings_summaries
+       WHERE match_id = $1
+       ORDER BY cycle DESC, innings_no DESC
+       LIMIT 4`,
+      [matchId],
+    );
+    res.status(200).json({
+      summaries: rows.rows.map((r) => ({
+        cycle: Number(r.cycle),
+        innings: Number(r.innings_no),
+        highlights: r.highlights_json,
+        model: r.model,
+        generatedAt: r.generated_at.toISOString(),
+      })),
+    });
+  });
+
   router.post('/:id/simulate', auth.requireAdmin, async (req, res) => {
     const matchId = req.params.id;
     if (!matchId) {

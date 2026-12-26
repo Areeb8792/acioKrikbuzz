@@ -5,7 +5,9 @@ import { runMigrations } from './db/migrate.js';
 import { DEMO_MATCH_ID, ensureDemoMatchSeeded, seedDemoFanAccounts } from './db/seed.js';
 import { DemoSimulator } from './simulator/engine.js';
 import { WsHub } from './realtime/wsHub.js';
-import { createApp } from './app.js';
+import { createApp, createLlmProviderFromConfig } from './app.js';
+import { CommentaryWorker } from './ai/commentaryWorker.js';
+import { generateGroundedInningsSummary } from './ai/inningsSummary.js';
 
 async function bootstrap() {
   const config = loadConfig();
@@ -17,6 +19,14 @@ async function bootstrap() {
   await seedDemoFanAccounts(pool);
 
   const wsHub = new WsHub(pool);
+  const llmProvider = createLlmProviderFromConfig(config);
+
+  const commentaryWorker = new CommentaryWorker(pool, llmProvider, {
+    cacheEquivalentFacts: config.aiCacheEquivalentFacts,
+    onCommentaryReady: (event) => {
+      wsHub.broadcast(event);
+    },
+  });
 
   const simulator = new DemoSimulator(
     pool,
@@ -25,7 +35,19 @@ async function bootstrap() {
     config.aiCommentaryEnabled,
     (committed) => {
       wsHub.broadcast(committed.ballEvent);
-      if (committed.inningsEnded) wsHub.broadcast(committed.inningsEnded);
+      if (committed.inningsEnded) {
+        wsHub.broadcast(committed.inningsEnded);
+        void generateGroundedInningsSummary(
+          pool,
+          committed.inningsEnded.matchId,
+          committed.inningsEnded.cycle,
+          committed.inningsEnded.innings as 1 | 2,
+        )
+          .then((summary) => {
+            if (summary) wsHub.broadcast(summary);
+          })
+          .catch(() => {});
+      }
       if (committed.matchReset) wsHub.broadcast(committed.matchReset);
       if (committed.leaderboardEvent) wsHub.broadcast(committed.leaderboardEvent);
     },
@@ -35,6 +57,8 @@ async function bootstrap() {
     pool,
     config,
     getSimulator: () => simulator,
+    llmProvider,
+    onBroadcastChat: (chatEvent) => wsHub.broadcast(chatEvent),
   });
 
   const server = http.createServer(app);
@@ -42,6 +66,9 @@ async function bootstrap() {
 
   if (config.simulatorEnabled) {
     simulator.start();
+  }
+  if (config.aiCommentaryEnabled) {
+    commentaryWorker.start();
   }
 
   server.listen(config.port, () => {
@@ -51,6 +78,7 @@ async function bootstrap() {
   const shutdown = async () => {
     console.log('[server] graceful shutdown initiated...');
     await simulator.stop();
+    await commentaryWorker.stop();
     await wsHub.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await pool.end();

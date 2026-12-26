@@ -2,26 +2,56 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Pool } from 'pg';
+import type { ChatEvent } from '@krikbuzz/contracts';
 import type { ServerConfig } from './config.js';
 import { createAuthMiddleware } from './auth/middleware.js';
 import { createAuthRouter } from './api/authRoutes.js';
 import { createMatchRouter } from './api/matchRoutes.js';
 import { createPredictionRouter } from './api/predictionRoutes.js';
+import { createChatRouter } from './api/chatRoutes.js';
+import { createAskRouter } from './api/askRoutes.js';
+import { FakeTestProvider, GeminiProvider, type LlmProvider } from './ai/provider.js';
+import { ChatModerationService } from './ai/moderation.js';
+import { GroundedAskService } from './ai/askEngine.js';
 import type { DemoSimulator } from './simulator/engine.js';
 
 export interface AppDependencies {
   pool: Pool;
   config: ServerConfig;
   getSimulator: () => DemoSimulator | null;
+  llmProvider?: LlmProvider;
+  onBroadcastChat?: (event: ChatEvent) => void;
 }
 
-export function createApp({ pool, config, getSimulator }: AppDependencies): Express {
+export function createLlmProviderFromConfig(config: ServerConfig): LlmProvider {
+  if (config.llmProvider === 'fake') {
+    return new FakeTestProvider();
+  }
+  return new GeminiProvider(
+    config.llmApiKey,
+    config.llmModel,
+    config.llmModerationModel,
+    config.llmAskModel,
+    config.llmTimeoutMs,
+  );
+}
+
+export function createApp({
+  pool,
+  config,
+  getSimulator,
+  llmProvider,
+  onBroadcastChat,
+}: AppDependencies): Express {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
 
   const auth = createAuthMiddleware(pool, config.jwtSecret);
+  const provider = llmProvider ?? createLlmProviderFromConfig(config);
+  const moderation = new ChatModerationService(provider);
+  const askService = new GroundedAskService(pool, provider);
 
   app.get('/api/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
@@ -36,6 +66,7 @@ export function createApp({ pool, config, getSimulator }: AppDependencies): Expr
         status: 'ready',
         db: 'ok',
         simulator: simStatus,
+        aiConfigured: provider.isConfigured(),
       });
     } catch (err) {
       res.status(503).json({
@@ -48,6 +79,11 @@ export function createApp({ pool, config, getSimulator }: AppDependencies): Expr
   app.use('/api/auth', createAuthRouter(pool, config.jwtSecret, config.jwtExpiresIn, auth.requireAuth));
   app.use('/api/matches', createMatchRouter(pool, auth, getSimulator));
   app.use('/api/matches', createPredictionRouter(pool, auth));
+  app.use(
+    '/api/matches',
+    createChatRouter(pool, auth, moderation, (ev) => onBroadcastChat?.(ev)),
+  );
+  app.use('/api/matches', createAskRouter(askService));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found' });
