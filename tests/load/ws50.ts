@@ -65,6 +65,7 @@ async function runLoadTest() {
       llmTimeoutMs: 5000,
       aiCommentaryEnabled: false,
       aiCacheEquivalentFacts: true,
+      aiCommentaryRpmLimit: 10,
       adminBootstrapEmail: undefined,
       adminBootstrapPassword: undefined,
       adminBootstrapName: 'Admin',

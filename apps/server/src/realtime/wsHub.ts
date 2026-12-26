@@ -10,6 +10,7 @@ export interface WsHubOptions {
   maxBufferedBytes?: number;
   heartbeatIntervalMs?: number;
   reconcileIntervalMs?: number;
+  allowedOrigin?: string;
   onBeforeReplayBatch?: (info: { matchId: string; since: number; highWaterMark: number }) => Promise<void>;
 }
 
@@ -68,6 +69,23 @@ export class WsHub {
         socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
         socket.destroy();
         return;
+      }
+
+      // Cross-Site WebSocket Hijacking (CSWSH) guard when browser Origin header is present
+      const origin = req.headers.origin;
+      if (origin) {
+        const host = req.headers.host;
+        const allowed = new Set<string>();
+        if (this.options.allowedOrigin) allowed.add(this.options.allowedOrigin);
+        if (host) {
+          allowed.add(`http://${host}`);
+          allowed.add(`https://${host}`);
+        }
+        if (allowed.size > 0 && !allowed.has(origin)) {
+          socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
       }
 
       this.wss.handleUpgrade(req, socket, head, (ws) => {

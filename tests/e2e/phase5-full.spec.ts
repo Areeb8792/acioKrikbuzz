@@ -50,7 +50,7 @@ test.describe('Phase 5 Full End-to-End Flow (Auth, Predictions, Chat, Ask, Score
     }
 
     const config: ServerConfig = {
-      nodeEnv: 'production',
+      nodeEnv: 'test',
       port: 0,
       publicOrigin: 'http://localhost',
       databaseUrl: testDbUrl,
@@ -67,6 +67,7 @@ test.describe('Phase 5 Full End-to-End Flow (Auth, Predictions, Chat, Ask, Score
       llmTimeoutMs: 5000,
       aiCommentaryEnabled: false,
       aiCacheEquivalentFacts: true,
+      aiCommentaryRpmLimit: 10,
       adminBootstrapEmail: undefined,
       adminBootstrapPassword: undefined,
       adminBootstrapName: 'Admin',

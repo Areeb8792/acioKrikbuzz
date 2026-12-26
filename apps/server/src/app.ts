@@ -13,18 +13,23 @@ import { createAskRouter } from './api/askRoutes.js';
 import { FakeTestProvider, GeminiProvider, type LlmProvider } from './ai/provider.js';
 import { ChatModerationService } from './ai/moderation.js';
 import { GroundedAskService } from './ai/askEngine.js';
+import type { CommentaryMetrics } from './ai/commentaryWorker.js';
 import type { DemoSimulator } from './simulator/engine.js';
 
 export interface AppDependencies {
   pool: Pool;
   config: ServerConfig;
   getSimulator: () => DemoSimulator | null;
+  getAiMetrics?: () => CommentaryMetrics | null;
   llmProvider?: LlmProvider;
   onBroadcastChat?: (event: ChatEvent) => void;
 }
 
 export function createLlmProviderFromConfig(config: ServerConfig): LlmProvider {
   if (config.llmProvider === 'fake') {
+    if (config.nodeEnv === 'production') {
+      throw new Error('FakeTestProvider cannot be enabled when NODE_ENV=production');
+    }
     return new FakeTestProvider();
   }
   return new GeminiProvider(
@@ -40,12 +45,27 @@ export function createApp({
   pool,
   config,
   getSimulator,
+  getAiMetrics,
   llmProvider,
   onBroadcastChat,
 }: AppDependencies): Express {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=()');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; font-src 'self'; object-src 'none'; frame-ancestors 'none'",
+    );
+    if (req.secure) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
   app.use(express.json({ limit: '64kb' }));
 
   const auth = createAuthMiddleware(pool, config.jwtSecret);
@@ -59,7 +79,14 @@ export function createApp({
 
   app.get('/api/ready', async (_req, res) => {
     try {
-      await pool.query('SELECT 1');
+      const [, jobCounts] = await Promise.all([
+        pool.query('SELECT 1'),
+        pool.query<{ pending: string; dead: string }>(
+          `SELECT COUNT(*) FILTER (WHERE state IN ('pending', 'leased'))::text AS pending,
+                  COUNT(*) FILTER (WHERE state = 'dead')::text AS dead
+           FROM ai_jobs`,
+        ),
+      ]);
       const sim = getSimulator();
       const simStatus = sim?.status ?? null;
       res.status(200).json({
@@ -67,6 +94,12 @@ export function createApp({
         db: 'ok',
         simulator: simStatus,
         aiConfigured: provider.isConfigured(),
+        aiProvider: provider.name,
+        aiQueue: {
+          pending: Number(jobCounts.rows[0]?.pending ?? 0),
+          dead: Number(jobCounts.rows[0]?.dead ?? 0),
+        },
+        aiMetrics: getAiMetrics?.() ?? null,
       });
     } catch (err) {
       res.status(503).json({

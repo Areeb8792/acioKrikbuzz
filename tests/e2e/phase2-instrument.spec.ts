@@ -31,7 +31,7 @@ test.describe('Phase 2 Live Match Instrument E2E', () => {
     await ensureDemoMatchSeeded(pool);
 
     const config: ServerConfig = {
-      nodeEnv: 'production',
+      nodeEnv: 'test',
       port: 0,
       publicOrigin: 'http://localhost',
       databaseUrl: testDbUrl,
@@ -48,6 +48,7 @@ test.describe('Phase 2 Live Match Instrument E2E', () => {
       llmTimeoutMs: 5000,
       aiCommentaryEnabled: false,
       aiCacheEquivalentFacts: true,
+      aiCommentaryRpmLimit: 10,
       adminBootstrapEmail: undefined,
       adminBootstrapPassword: undefined,
       adminBootstrapName: 'Admin',
@@ -113,9 +114,10 @@ test.describe('Phase 2 Live Match Instrument E2E', () => {
     await expect(pageA.locator('.hero-score')).toContainText('16/1');
     await expect(pageB.locator('.hero-score')).toContainText('16/1');
 
-    // Capture desktop (1280x800) & mobile (390x844) evidence screenshots
-    await pageA.screenshot({ path: 'docs/evidence/phase2-desktop-1280.png', fullPage: false });
-    await pageB.screenshot({ path: 'docs/evidence/phase2-mobile-390.png', fullPage: false });
+    // Capture desktop (1440x900) & mobile (390x844) evidence screenshots
+    await pageA.setViewportSize({ width: 1440, height: 900 });
+    await pageA.screenshot({ path: 'docs/evidence/phase8-desktop-1440.png', fullPage: false });
+    await pageB.screenshot({ path: 'docs/evidence/phase8-mobile-390.png', fullPage: false });
 
     // Open interactive Ball Receipt and verify Escape closes it
     await pageA.locator('.ball-tokens button').last().click();

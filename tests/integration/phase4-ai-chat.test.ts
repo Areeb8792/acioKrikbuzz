@@ -78,6 +78,7 @@ describe.skipIf(!canRunDbTests)('Phase 4 AI Commentary, Grounded Ask & Fan Chat 
       llmTimeoutMs: 5000,
       aiCommentaryEnabled: true,
       aiCacheEquivalentFacts: true,
+      aiCommentaryRpmLimit: 10,
       adminBootstrapEmail: undefined,
       adminBootstrapPassword: undefined,
       adminBootstrapName: 'Admin',

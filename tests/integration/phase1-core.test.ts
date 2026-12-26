@@ -57,6 +57,7 @@ describe.skipIf(!canRunDbTests)('Phase 1 Core Integration (Isolated Test DB)', (
       llmTimeoutMs: 5000,
       aiCommentaryEnabled: true,
       aiCacheEquivalentFacts: true,
+      aiCommentaryRpmLimit: 10,
       adminBootstrapEmail: undefined,
       adminBootstrapPassword: undefined,
       adminBootstrapName: 'Admin',

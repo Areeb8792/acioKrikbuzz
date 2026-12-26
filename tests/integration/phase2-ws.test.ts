@@ -76,6 +76,7 @@ describe.skipIf(!canRunDbTests)('Phase 2 WebSocket Replay-Before-Live & Concurre
       llmTimeoutMs: 5000,
       aiCommentaryEnabled: false,
       aiCacheEquivalentFacts: true,
+      aiCommentaryRpmLimit: 10,
       adminBootstrapEmail: undefined,
       adminBootstrapPassword: undefined,
       adminBootstrapName: 'Admin',
@@ -83,6 +84,7 @@ describe.skipIf(!canRunDbTests)('Phase 2 WebSocket Replay-Before-Live & Concurre
 
     wsHub = new WsHub(pool, {
       reconcileIntervalMs: 60000,
+      allowedOrigin: 'https://krikbuzz.example.com',
       onBeforeReplayBatch: async () => {
         if (pauseHook) await pauseHook();
       },
@@ -179,5 +181,23 @@ describe.skipIf(!canRunDbTests)('Phase 2 WebSocket Replay-Before-Live & Concurre
     const recovered = await collector;
     expect(recovered.map((b) => b.seq)).toEqual([9]);
     liveWs.close();
+
+    // 3. Reject cross-origin browser WS upgrades while permitting raw non-browser WS clients
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const evilWs = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=8`, {
+          headers: { origin: 'https://evil.attacker.example' },
+        });
+        evilWs.on('open', () => {
+          evilWs.close();
+          reject(new Error('Expected cross-origin WS upgrade to be rejected'));
+        });
+        evilWs.on('unexpected-response', (_req, res) => {
+          expect(res.statusCode).toBe(403);
+          resolve();
+        });
+        evilWs.on('error', () => resolve());
+      }),
+    ).resolves.toBeUndefined();
   });
 });

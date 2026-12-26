@@ -9,16 +9,24 @@ import {
 import { hashPassword, verifyPassword } from '../auth/password.js';
 import { signAccessToken } from '../auth/jwt.js';
 import type { AuthenticatedRequest } from '../auth/middleware.js';
+import { RollingRateLimiter } from './chatRoutes.js';
 
 export function createAuthRouter(
   pool: Pool,
   jwtSecret: string,
   jwtExpiresIn: string,
   requireAuth: RequestHandler,
+  authLimiter = new RollingRateLimiter(30, 60000),
 ): Router {
   const router = Router();
 
   router.post('/signup', async (req, res) => {
+    const rate = authLimiter.consume(`auth:${req.ip || 'unknown'}`);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Too many auth requests; please retry shortly.' });
+      return;
+    }
     const rawBody = req.body as Record<string, unknown> | undefined;
     if (rawBody && typeof rawBody === 'object' && 'role' in rawBody && rawBody.role !== undefined && rawBody.role !== 'fan') {
       res.status(403).json({ error: 'Cannot assign elevated role during signup' });
@@ -56,6 +64,13 @@ export function createAuthRouter(
   });
 
   router.post('/login', async (req, res) => {
+    const rate = authLimiter.consume(`auth:${req.ip || 'unknown'}`);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Too many login attempts; please retry shortly.' });
+      return;
+    }
+
     const parsed = LoginRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid login payload', details: parsed.error.flatten() });

@@ -23,6 +23,7 @@ export interface ServerConfig {
   llmTimeoutMs: number;
   aiCommentaryEnabled: boolean;
   aiCacheEquivalentFacts: boolean;
+  aiCommentaryRpmLimit: number;
   adminBootstrapEmail: string | undefined;
   adminBootstrapPassword: string | undefined;
   adminBootstrapName: string;
@@ -38,10 +39,31 @@ export function loadConfig(): ServerConfig {
   const nodeEnv = process.env.NODE_ENV ?? 'development';
   const databaseUrl = process.env.DATABASE_URL ?? '';
   const testDatabaseUrl = process.env.TEST_DATABASE_URL ?? databaseUrl;
-  const jwtSecret = process.env.JWT_SECRET ?? (nodeEnv === 'test' ? 'test-only-jwt-secret-32-characters-minimum' : '');
+  const jwtSecret =
+    process.env.JWT_SECRET ??
+    (nodeEnv === 'test' ? 'test-only-jwt-secret-32-characters-minimum' : '');
 
   if (!jwtSecret || jwtSecret.length < 16) {
     throw new Error('JWT_SECRET must be set and at least 16 characters long');
+  }
+
+  const rawProvider = process.env.LLM_PROVIDER === 'fake' ? 'fake' : 'gemini';
+
+  if (nodeEnv === 'production') {
+    if (
+      jwtSecret.length < 32 ||
+      jwtSecret.includes('dev-only') ||
+      jwtSecret.includes('replace-with') ||
+      jwtSecret.includes('test-only')
+    ) {
+      throw new Error('Production JWT_SECRET must be a strong random secret (>= 32 chars)');
+    }
+    if (!databaseUrl) {
+      throw new Error('Production DATABASE_URL must be configured');
+    }
+    if (rawProvider === 'fake') {
+      throw new Error('LLM_PROVIDER=fake is forbidden when NODE_ENV=production');
+    }
   }
 
   return {
@@ -54,7 +76,7 @@ export function loadConfig(): ServerConfig {
     jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? '7d',
     demoIntervalMs: Math.min(3000, Math.max(250, parsePositiveInt(process.env.DEMO_INTERVAL_MS, 2000))),
     simulatorEnabled: (process.env.SIMULATOR_ENABLED ?? 'true') !== 'false',
-    llmProvider: process.env.LLM_PROVIDER === 'fake' ? 'fake' : 'gemini',
+    llmProvider: rawProvider,
     llmApiKey: process.env.LLM_API_KEY ?? '',
     llmModel: process.env.LLM_MODEL ?? 'gemini-3.5-flash-lite',
     llmModerationModel: process.env.LLM_MODERATION_MODEL ?? 'gemini-3.5-flash-lite',
@@ -62,6 +84,7 @@ export function loadConfig(): ServerConfig {
     llmTimeoutMs: parsePositiveInt(process.env.LLM_TIMEOUT_MS, 8000),
     aiCommentaryEnabled: (process.env.AI_COMMENTARY_ENABLED ?? 'true') !== 'false',
     aiCacheEquivalentFacts: (process.env.AI_CACHE_EQUIVALENT_FACTS ?? 'true') !== 'false',
+    aiCommentaryRpmLimit: parsePositiveInt(process.env.AI_COMMENTARY_RPM_LIMIT, 10),
     adminBootstrapEmail: process.env.ADMIN_BOOTSTRAP_EMAIL,
     adminBootstrapPassword: process.env.ADMIN_BOOTSTRAP_PASSWORD,
     adminBootstrapName: process.env.ADMIN_BOOTSTRAP_NAME ?? 'Match Referee',

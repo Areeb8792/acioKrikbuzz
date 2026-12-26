@@ -18,11 +18,12 @@ async function bootstrap() {
   await ensureDemoMatchSeeded(pool);
   await seedDemoFanAccounts(pool);
 
-  const wsHub = new WsHub(pool);
+  const wsHub = new WsHub(pool, { allowedOrigin: config.publicOrigin });
   const llmProvider = createLlmProviderFromConfig(config);
 
   const commentaryWorker = new CommentaryWorker(pool, llmProvider, {
     cacheEquivalentFacts: config.aiCacheEquivalentFacts,
+    rpmLimit: config.aiCommentaryRpmLimit,
     onCommentaryReady: (event) => {
       wsHub.broadcast(event);
     },
@@ -57,6 +58,7 @@ async function bootstrap() {
     pool,
     config,
     getSimulator: () => simulator,
+    getAiMetrics: () => commentaryWorker.metrics,
     llmProvider,
     onBroadcastChat: (chatEvent) => wsHub.broadcast(chatEvent),
   });

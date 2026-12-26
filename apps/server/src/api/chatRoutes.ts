@@ -11,10 +11,19 @@ export class RollingRateLimiter {
   constructor(
     private readonly maxAttempts = 5,
     private readonly windowMs = 10000,
+    private readonly maxKeys = 10000,
   ) {}
 
   consume(key: string, nowMs = Date.now()): { allowed: boolean; retryAfterSec: number } {
     const cutoff = nowMs - this.windowMs;
+    if (this.hits.size >= this.maxKeys) {
+      for (const [k, timestamps] of this.hits.entries()) {
+        const fresh = timestamps.filter((t) => t > cutoff);
+        if (fresh.length === 0) this.hits.delete(k);
+        else this.hits.set(k, fresh);
+      }
+    }
+
     const prev = this.hits.get(key) ?? [];
     const active = prev.filter((t) => t > cutoff);
 
