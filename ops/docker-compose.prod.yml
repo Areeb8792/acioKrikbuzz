@@ -46,7 +46,7 @@ services:
         max-file: "5"
 
   app:
-    image: ${KRIKBUZZ_IMAGE:-ghcr.io/areeb8792/aciokrikbuzz:latest}
+    image: ${KRIKBUZZ_IMAGE:-ghcr.io/areeb8792/aciokrikbuzz/app:latest}
     container_name: krikbuzz-app
     restart: unless-stopped
     depends_on:
