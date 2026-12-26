@@ -27,7 +27,7 @@ A real-time T20 cricket match centre built with an industrial skeuomorphic Match
 | B2 | Voice Ask (push-to-talk) | Implemented & Mock-Verified | Feature-detected `SpeechRecognition`, live PipeWire mic verified, editable transcript/denial/fallback verified via Playwright mocks; unbranded Chromium lacks proprietary STT backend |
 | B3 | Wicket push notifications | Backend & Live VAPID Verified | VAPID keys persisted in `app_settings`, idempotent `push_dispatch_log`, `404`/`410` endpoint pruning, SW `push` + `notificationclick`; real background OS Push awaiting branded browser opt-in |
 | P1+P2 | Real-world CricketData & Partnerships | Implemented & Integration-Verified (Standby Live) | Quota-aware adaptive `CricketDataProvider` (`/api/external/matches`, `80/day` cap), `MatchesDiscoveryView`, live partnerships & `50`/`100` badges; live external fixtures awaiting user `CRICKETDATA_API_KEY` |
-| P10 | Watch Live Broadcast Hub & Fan Prefs | Implemented & Live-Deploying | Allowlisted YouTube/Official Board adapters (`POST /api/admin/broadcasts`), narrowed `frame-src` CSP, `003_broadcasts_and_fan_prefs.sql`, countdowns, highlights hub, favourite teams & isolated room chat |
+| P10 | Watch Live Broadcast Hub & Fan Prefs | Live Verified | Allowlisted YouTube/Official Board adapters (`POST /api/admin/broadcasts`), narrowed `frame-src` CSP, `003_broadcasts_and_fan_prefs.sql`, countdowns, highlights hub, favourite teams & isolated room chat |
 
 ## Quickstart (Local Development)
 
