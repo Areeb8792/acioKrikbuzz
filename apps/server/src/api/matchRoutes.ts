@@ -1,0 +1,218 @@
+import { Router } from 'express';
+import type { Pool } from 'pg';
+import {
+  formatOvers,
+  parseNonNegativeSeq,
+  SimulateRequestSchema,
+  type BallEvent,
+  type MatchSummary,
+} from '@krikbuzz/contracts';
+import { computeNextPredictionWindow, type MatchReducerState } from '../cricket/reducer.js';
+import { buildSummaryFromState } from '../db/seed.js';
+import { outcomeFromSimulateInput, type DemoSimulator } from '../simulator/engine.js';
+import type { createAuthMiddleware } from '../auth/middleware.js';
+
+interface BallRow {
+  match_id: string;
+  seq: number;
+  cycle: number;
+  innings_no: number;
+  over_no: number;
+  legal_ball_in_over: number;
+  legal: boolean;
+  batter: string;
+  non_striker: string;
+  bowler: string;
+  runs: number;
+  bat_runs: number;
+  extras: number;
+  extras_type: 'none' | 'wide' | 'noball';
+  wicket: boolean;
+  wicket_kind: 'bowled' | 'caught' | null;
+  dismissed_batter: string | null;
+  is_free_hit: boolean;
+  score_runs_after: number;
+  score_wickets_after: number;
+  score_legal_balls_after: number;
+  provisional_commentary: string;
+  committed_at: Date;
+  ai_commentary: string | null;
+  ai_source: 'ai' | 'cached_ai' | 'provisional' | null;
+}
+
+export function mapBallRowToEvent(row: BallRow): BallEvent {
+  return {
+    type: 'ball',
+    matchId: row.match_id,
+    seq: Number(row.seq),
+    cycle: Number(row.cycle),
+    innings: Number(row.innings_no),
+    over: Number(row.over_no),
+    ball: Number(row.legal_ball_in_over),
+    legal: row.legal,
+    batter: row.batter,
+    nonStriker: row.non_striker,
+    bowler: row.bowler,
+    runs: Number(row.runs),
+    batRuns: Number(row.bat_runs),
+    extras: Number(row.extras),
+    extrasType: row.extras_type,
+    wicket: row.wicket,
+    wicketKind: row.wicket_kind,
+    dismissedBatter: row.dismissed_batter,
+    isFreeHit: row.is_free_hit,
+    score: {
+      runs: Number(row.score_runs_after),
+      wickets: Number(row.score_wickets_after),
+      legalBalls: Number(row.score_legal_balls_after),
+      overs: formatOvers(Number(row.score_legal_balls_after)),
+    },
+    provisionalCommentary: row.provisional_commentary,
+    commentary: row.ai_commentary,
+    commentarySource: row.ai_source,
+    committedAt: row.committed_at.toISOString(),
+  };
+}
+
+export async function queryBallsSince(
+  pool: Pool,
+  matchId: string,
+  sinceSeq: number,
+  limit?: number,
+): Promise<BallEvent[]> {
+  const params: unknown[] = [matchId, sinceSeq];
+  const limitClause = limit ? `LIMIT ${Number(limit)}` : '';
+  const res = await pool.query<BallRow>(
+    `SELECT b.*,
+            bc.text AS ai_commentary,
+            bc.source AS ai_source
+     FROM balls b
+     LEFT JOIN ball_commentary bc ON bc.match_id = b.match_id AND bc.seq = b.seq
+     WHERE b.match_id = $1 AND b.seq > $2
+     ORDER BY b.seq ASC
+     ${limitClause}`,
+    params,
+  );
+  return res.rows.map(mapBallRowToEvent);
+}
+
+export function createMatchRouter(
+  pool: Pool,
+  auth: ReturnType<typeof createAuthMiddleware>,
+  getSimulator: () => DemoSimulator | null,
+): Router {
+  const router = Router();
+
+  router.get('/', async (_req, res) => {
+    const matchesRes = await pool.query<{
+      id: string;
+      title: string;
+      last_seq: number;
+      scoreboard_json: MatchReducerState;
+    }>('SELECT id, title, last_seq, scoreboard_json FROM matches ORDER BY id ASC');
+
+    const matches: MatchSummary[] = matchesRes.rows.map((row) => ({
+      ...buildSummaryFromState(row.id, row.title, Number(row.last_seq), row.scoreboard_json),
+      nextPrediction: computeNextPredictionWindow(row.scoreboard_json),
+    }));
+
+    res.status(200).json({ matches });
+  });
+
+  router.get('/:id/snapshot', async (req, res) => {
+    const matchId = req.params.id;
+    const matchRes = await pool.query<{
+      id: string;
+      title: string;
+      last_seq: number;
+      leaderboard_version: number;
+      scoreboard_json: MatchReducerState;
+    }>('SELECT id, title, last_seq, leaderboard_version, scoreboard_json FROM matches WHERE id = $1', [
+      matchId,
+    ]);
+
+    const row = matchRes.rows[0];
+    if (!row) {
+      res.status(404).json({ error: `Match ${matchId} not found` });
+      return;
+    }
+
+    const lastSeq = Number(row.last_seq);
+    const recentRes = await pool.query<BallRow>(
+      `SELECT b.*, bc.text AS ai_commentary, bc.source AS ai_source
+       FROM balls b
+       LEFT JOIN ball_commentary bc ON bc.match_id = b.match_id AND bc.seq = b.seq
+       WHERE b.match_id = $1 AND b.seq <= $2 AND b.cycle = $3
+       ORDER BY b.seq DESC
+       LIMIT 60`,
+      [matchId, lastSeq, row.scoreboard_json.cycle],
+    );
+
+    const recentBalls = recentRes.rows.map(mapBallRowToEvent).reverse();
+    const summary: MatchSummary = {
+      ...buildSummaryFromState(row.id, row.title, lastSeq, row.scoreboard_json),
+      nextPrediction: computeNextPredictionWindow(row.scoreboard_json),
+    };
+
+    res.status(200).json({
+      match: summary,
+      scoreboard: row.scoreboard_json,
+      recentBalls,
+      leaderboardVersion: Number(row.leaderboard_version),
+      asOfSeq: lastSeq,
+    });
+  });
+
+  router.get('/:id/balls', async (req, res) => {
+    const matchId = req.params.id;
+    const since = parseNonNegativeSeq(req.query.since);
+    if (since === null) {
+      res.status(400).json({ error: 'Query parameter "since" must be a non-negative safe integer' });
+      return;
+    }
+
+    const matchExists = await pool.query('SELECT 1 FROM matches WHERE id = $1', [matchId]);
+    if (matchExists.rowCount === 0) {
+      res.status(404).json({ error: `Match ${matchId} not found` });
+      return;
+    }
+
+    const balls = await queryBallsSince(pool, matchId, since);
+    res.status(200).json({ balls });
+  });
+
+  router.post('/:id/simulate', auth.requireAdmin, async (req, res) => {
+    const matchId = req.params.id;
+    if (!matchId) {
+      res.status(400).json({ error: 'Missing match id' });
+      return;
+    }
+    const parsed = SimulateRequestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid simulate request', details: parsed.error.flatten() });
+      return;
+    }
+
+    const matchExists = await pool.query('SELECT 1 FROM matches WHERE id = $1', [matchId]);
+    if (matchExists.rowCount === 0) {
+      res.status(404).json({ error: `Match ${matchId} not found` });
+      return;
+    }
+
+    const sim = getSimulator();
+    if (!sim) {
+      res.status(503).json({ error: 'Simulator is not initialized' });
+      return;
+    }
+
+    const explicitOutcome = outcomeFromSimulateInput(parsed.data.outcome);
+    const result = await sim.stepOnce(explicitOutcome);
+    res.status(200).json({
+      ball: result.ballEvent,
+      inningsEnded: result.inningsEnded,
+      matchReset: result.matchReset,
+    });
+  });
+
+  return router;
+}

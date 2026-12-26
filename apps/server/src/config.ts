@@ -1,0 +1,69 @@
+import dotenv from 'dotenv';
+import path from 'node:path';
+
+const rootEnvPath = path.resolve(import.meta.dirname, '../../../.env');
+dotenv.config({ path: rootEnvPath });
+dotenv.config();
+
+export interface ServerConfig {
+  nodeEnv: string;
+  port: number;
+  publicOrigin: string;
+  databaseUrl: string;
+  testDatabaseUrl: string;
+  jwtSecret: string;
+  jwtExpiresIn: string;
+  demoIntervalMs: number;
+  simulatorEnabled: boolean;
+  llmProvider: 'gemini' | 'fake';
+  llmApiKey: string;
+  llmModel: string;
+  llmModerationModel: string;
+  llmAskModel: string;
+  llmTimeoutMs: number;
+  aiCommentaryEnabled: boolean;
+  aiCacheEquivalentFacts: boolean;
+  adminBootstrapEmail: string | undefined;
+  adminBootstrapPassword: string | undefined;
+  adminBootstrapName: string;
+}
+
+function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+export function loadConfig(): ServerConfig {
+  const nodeEnv = process.env.NODE_ENV ?? 'development';
+  const databaseUrl = process.env.DATABASE_URL ?? '';
+  const testDatabaseUrl = process.env.TEST_DATABASE_URL ?? databaseUrl;
+  const jwtSecret = process.env.JWT_SECRET ?? (nodeEnv === 'test' ? 'test-only-jwt-secret-32-characters-minimum' : '');
+
+  if (!jwtSecret || jwtSecret.length < 16) {
+    throw new Error('JWT_SECRET must be set and at least 16 characters long');
+  }
+
+  return {
+    nodeEnv,
+    port: parsePositiveInt(process.env.PORT, 3001),
+    publicOrigin: process.env.PUBLIC_ORIGIN ?? 'http://localhost:5173',
+    databaseUrl,
+    testDatabaseUrl,
+    jwtSecret,
+    jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? '7d',
+    demoIntervalMs: Math.min(3000, Math.max(250, parsePositiveInt(process.env.DEMO_INTERVAL_MS, 2000))),
+    simulatorEnabled: (process.env.SIMULATOR_ENABLED ?? 'true') !== 'false',
+    llmProvider: process.env.LLM_PROVIDER === 'fake' ? 'fake' : 'gemini',
+    llmApiKey: process.env.LLM_API_KEY ?? '',
+    llmModel: process.env.LLM_MODEL ?? 'gemini-3.5-flash-lite',
+    llmModerationModel: process.env.LLM_MODERATION_MODEL ?? 'gemini-3.5-flash-lite',
+    llmAskModel: process.env.LLM_ASK_MODEL ?? 'gemini-3.8-flash',
+    llmTimeoutMs: parsePositiveInt(process.env.LLM_TIMEOUT_MS, 8000),
+    aiCommentaryEnabled: (process.env.AI_COMMENTARY_ENABLED ?? 'true') !== 'false',
+    aiCacheEquivalentFacts: (process.env.AI_CACHE_EQUIVALENT_FACTS ?? 'true') !== 'false',
+    adminBootstrapEmail: process.env.ADMIN_BOOTSTRAP_EMAIL,
+    adminBootstrapPassword: process.env.ADMIN_BOOTSTRAP_PASSWORD,
+    adminBootstrapName: process.env.ADMIN_BOOTSTRAP_NAME ?? 'Match Referee',
+  };
+}
