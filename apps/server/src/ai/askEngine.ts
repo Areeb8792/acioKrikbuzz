@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { formatOvers, type AskResponse } from '@krikbuzz/contracts';
 import type { MatchReducerState } from '../cricket/reducer.js';
 import {
@@ -7,6 +7,41 @@ import {
   type LlmProvider,
 } from './provider.js';
 
+interface BallStatRow {
+  seq: number;
+  innings_no: number;
+  over_no: number;
+  legal: boolean;
+  batter: string;
+  non_striker: string;
+  bowler: string;
+  runs: number;
+  bat_runs: number;
+  extras: number;
+  extras_type: 'none' | 'wide' | 'noball';
+  wicket: boolean;
+  wicket_kind: string | null;
+  dismissed_batter: string | null;
+}
+
+async function withReadOnlyRepeatableTransaction<T>(
+  pool: Pool,
+  fn: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export class GroundedAskService {
   constructor(
     private readonly pool: Pool,
@@ -14,35 +49,24 @@ export class GroundedAskService {
   ) {}
 
   async answerQuestion(matchId: string, question: string): Promise<AskResponse | null> {
-    const matchRes = await this.pool.query<{
-      id: string;
-      last_seq: number;
-      current_cycle: number;
-      current_innings: number;
+    // 1. Read known players quickly before any LLM call (no long-lived DB snapshot)
+    const preMatchRes = await this.pool.query<{
       scoreboard_json: MatchReducerState;
-    }>(
-      'SELECT id, last_seq, current_cycle, current_innings, scoreboard_json FROM matches WHERE id = $1',
-      [matchId],
-    );
+    }>('SELECT scoreboard_json FROM matches WHERE id = $1', [matchId]);
+    const preRow = preMatchRes.rows[0];
+    if (!preRow) return null;
 
-    const row = matchRes.rows[0];
-    if (!row) return null;
-
-    const asOfSeq = Number(row.last_seq);
-    const state = row.scoreboard_json;
-    const cycle = state.cycle;
-    const innings = state.innings;
-    const inn = state.inningsState;
+    const preState = preRow.scoreboard_json;
     const knownPlayers = Array.from(
       new Set([
-        ...inn.batters.map((b) => b.name),
-        ...inn.bowlers.map((b) => b.name),
-        ...(state.innings1Summary?.batters.map((b) => b.name) ?? []),
-        ...(state.innings1Summary?.bowlers.map((b) => b.name) ?? []),
+        ...preState.inningsState.batters.map((b) => b.name),
+        ...preState.inningsState.bowlers.map((b) => b.name),
+        ...(preState.innings1Summary?.batters.map((b) => b.name) ?? []),
+        ...(preState.innings1Summary?.bowlers.map((b) => b.name) ?? []),
       ]),
     );
 
-    // Always run deterministic safety/intent check first; refine with LLM only if configured and needed
+    // 2. Deterministic guardrail check first; LLM only for intent interpretation
     let classification: AskIntentClassification = heuristicClassifyAsk(question, knownPlayers);
     if (
       classification.intent === 'unsupported' &&
@@ -57,272 +81,466 @@ export class GroundedAskService {
       }
     }
 
-    const scope = { matchId, cycle, innings, asOfSeq };
+    // 3. Open a consistent REPEATABLE READ READ ONLY snapshot bounded by asOfSeq
+    return withReadOnlyRepeatableTransaction(this.pool, async (client) => {
+      const matchRes = await client.query<{
+        id: string;
+        last_seq: number;
+        scoreboard_json: MatchReducerState;
+      }>('SELECT id, last_seq, scoreboard_json FROM matches WHERE id = $1', [matchId]);
 
-    if (asOfSeq === 0 || (inn.legalBalls === 0 && inn.runs === 0 && inn.extrasWide === 0 && inn.extrasNoball === 0 && !state.innings1Summary)) {
-      if (classification.intent !== 'unsupported') {
-        return {
-          answer: `No deliveries have been bowled yet in Cycle #${cycle}, Innings ${innings} (as of Seq #${asOfSeq}).`,
-          scope,
-          citations: [],
-          grounded: true,
-        };
-      }
-    }
+      const row = matchRes.rows[0];
+      if (!row) return null;
 
-    switch (classification.intent) {
-      case 'top_scorer': {
-        const topRes = await this.pool.query<{ batter: string; runs: string }>(
-          `SELECT batter, COALESCE(SUM(bat_runs), 0)::text AS runs
-           FROM balls
-           WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4
-           GROUP BY batter
-           ORDER BY COALESCE(SUM(bat_runs), 0) DESC, batter ASC`,
-          [matchId, cycle, innings, asOfSeq],
-        );
-        if (topRes.rows.length === 0) {
+      const asOfSeq = Number(row.last_seq);
+      const state = row.scoreboard_json;
+      const cycle = state.cycle;
+      const innings = state.innings;
+      const inn = state.inningsState;
+      const scope = { matchId, cycle, innings, asOfSeq };
+      const innLabel = `Cycle #${cycle}, Innings ${innings} (current innings)`;
+
+      if (
+        asOfSeq === 0 ||
+        (inn.legalBalls === 0 &&
+          inn.runs === 0 &&
+          inn.extrasWide === 0 &&
+          inn.extrasNoball === 0 &&
+          !state.innings1Summary)
+      ) {
+        if (classification.intent !== 'unsupported') {
           return {
-            answer: `No batter has scored off the bat yet in Cycle #${cycle}, Innings ${innings} (as of Seq #${asOfSeq}).`,
+            answer: `No deliveries have been bowled yet in ${innLabel} (as of Seq #${asOfSeq}).`,
             scope,
             citations: [],
             grounded: true,
           };
         }
-        const maxRuns = Number(topRes.rows[0]!.runs);
-        const tied = topRes.rows.filter((r) => Number(r.runs) === maxRuns).map((r) => r.batter);
-        const citeRes = await this.pool.query<{ seq: number }>(
-          `SELECT seq FROM balls
-           WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND batter = ANY($5) AND bat_runs > 0
-           ORDER BY seq DESC LIMIT 5`,
-          [matchId, cycle, innings, asOfSeq, tied],
-        );
-        const citations = citeRes.rows.map((r) => Number(r.seq));
-        const leaderText =
-          tied.length > 1
-            ? `Tied top scorers in Cycle #${cycle} Innings ${innings}: ${tied.join(' and ')} with ${maxRuns} runs each (excluding extras)`
-            : `${tied[0]} is the top scorer in Cycle #${cycle} Innings ${innings} with ${maxRuns} runs (excluding extras)`;
-        return {
-          answer: `${leaderText}, as of Seq #${asOfSeq}.`,
-          scope,
-          citations,
-          grounded: true,
-        };
       }
 
-      case 'leading_bowler': {
-        const bowlRes = await this.pool.query<{ bowler: string; wkts: string; conceded: string }>(
-          `SELECT bowler,
-                  COUNT(*) FILTER (WHERE wicket)::text AS wkts,
-                  COALESCE(SUM(runs), 0)::text AS conceded
-           FROM balls
-           WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4
-           GROUP BY bowler
-           ORDER BY COUNT(*) FILTER (WHERE wicket) DESC, COALESCE(SUM(runs), 0) ASC, bowler ASC
-           LIMIT 3`,
-          [matchId, cycle, innings, asOfSeq],
-        );
-        if (bowlRes.rows.length === 0) {
-          return {
-            answer: `No bowling deliveries recorded yet in Cycle #${cycle}, Innings ${innings} (as of Seq #${asOfSeq}).`,
-            scope,
-            citations: [],
-            grounded: true,
-          };
-        }
-        const top = bowlRes.rows[0]!;
-        const wkts = Number(top.wkts);
-        const conceded = Number(top.conceded);
-        const citeRes = await this.pool.query<{ seq: number }>(
-          `SELECT seq FROM balls
-           WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND bowler = $5
-           ORDER BY wicket DESC, seq DESC LIMIT 4`,
-          [matchId, cycle, innings, asOfSeq, top.bowler],
-        );
-        return {
-          answer: `${top.bowler} leads the bowling in Cycle #${cycle} Innings ${innings} with ${wkts} wicket${wkts === 1 ? '' : 's'} for ${conceded} runs conceded, as of Seq #${asOfSeq}.`,
-          scope,
-          citations: citeRes.rows.map((r) => Number(r.seq)),
-          grounded: true,
-        };
-      }
-
-      case 'last_completed_over': {
-        const ovRes = await this.pool.query<{
-          innings_no: number;
-          over_no: number;
-          total_runs: number;
-          wickets: number;
-        }>(
-          `SELECT innings_no, over_no, total_runs, wickets
-           FROM overs
-           WHERE match_id = $1 AND cycle = $2 AND settled_at IS NOT NULL
-           ORDER BY innings_no DESC, over_no DESC
-           LIMIT 1`,
-          [matchId, cycle],
-        );
-        const ov = ovRes.rows[0];
-        if (!ov) {
-          return {
-            answer: `No over has completed yet in Cycle #${cycle} (as of Seq #${asOfSeq}).`,
-            scope,
-            citations: [],
-            grounded: true,
-          };
-        }
-        const citeRes = await this.pool.query<{ seq: number }>(
-          `SELECT seq FROM balls
-           WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND over_no = $4 AND seq <= $5
-           ORDER BY seq ASC`,
-          [matchId, cycle, ov.innings_no, ov.over_no, asOfSeq],
-        );
-        return {
-          answer: `In the last completed over (Cycle #${cycle}, Innings ${ov.innings_no}, Over ${ov.over_no}), ${ov.total_runs} runs and ${ov.wickets} wicket${ov.wickets === 1 ? '' : 's'} were recorded (as of Seq #${asOfSeq}).`,
-          scope,
-          citations: citeRes.rows.map((r) => Number(r.seq)),
-          grounded: true,
-        };
-      }
-
-      case 'over_runs': {
-        const targetOver = classification.targetOver ?? 1;
-        const ovRes = await this.pool.query<{ total_runs: number; wickets: number; settled_at: Date | null }>(
-          `SELECT total_runs, wickets, settled_at FROM overs
-           WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND over_no = $4`,
-          [matchId, cycle, innings, targetOver],
-        );
-        const ov = ovRes.rows[0];
-        if (!ov) {
-          return {
-            answer: `Over ${targetOver} has not started yet in Cycle #${cycle}, Innings ${innings} (as of Seq #${asOfSeq}).`,
-            scope,
-            citations: [],
-            grounded: true,
-          };
-        }
-        const citeRes = await this.pool.query<{ seq: number }>(
-          `SELECT seq FROM balls
-           WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND over_no = $4 AND seq <= $5
-           ORDER BY seq ASC`,
-          [matchId, cycle, innings, targetOver, asOfSeq],
-        );
-        return {
-          answer: `Over ${targetOver} (${ov.settled_at ? 'completed' : 'in progress'}) in Cycle #${cycle} Innings ${innings} has ${ov.total_runs} runs and ${ov.wickets} wicket${ov.wickets === 1 ? '' : 's'} as of Seq #${asOfSeq}.`,
-          scope,
-          citations: citeRes.rows.map((r) => Number(r.seq)),
-          grounded: true,
-        };
-      }
-
-      case 'current_score': {
-        const oversStr = formatOvers(inn.legalBalls);
-        const crr = inn.legalBalls > 0 ? ((inn.runs * 6) / inn.legalBalls).toFixed(2) : '0.00';
-        const chase =
-          inn.inningsNo === 2 && inn.target !== null
-            ? ` Target is ${inn.target} (need ${Math.max(0, inn.target - inn.runs)} from ${Math.max(0, 120 - inn.legalBalls)} balls).`
-            : '';
-        return {
-          answer: `${inn.battingCode} is ${inn.runs}/${inn.wickets} after ${oversStr} overs in Cycle #${cycle} Innings ${innings} (CRR ${crr}).${chase} (As of Seq #${asOfSeq}).`,
-          scope,
-          citations: asOfSeq > 0 ? [asOfSeq] : [],
-          grounded: true,
-        };
-      }
-
-      case 'extras_summary': {
-        const totalExtras = inn.extrasWide + inn.extrasNoball;
-        return {
-          answer: `Total extras in Cycle #${cycle} Innings ${innings}: ${totalExtras} (${inn.extrasWide} wides, ${inn.extrasNoball} no-balls), as of Seq #${asOfSeq}.`,
-          scope,
-          citations: [],
-          grounded: true,
-        };
-      }
-
-      case 'wickets_summary': {
-        const wRes = await this.pool.query<{
-          seq: number;
-          dismissed_batter: string;
-          bowler: string;
-          wicket_kind: string;
-          score_runs_after: number;
-          score_wickets_after: number;
-        }>(
-          `SELECT seq, dismissed_batter, bowler, wicket_kind, score_runs_after, score_wickets_after
-           FROM balls
-           WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND wicket = true
-           ORDER BY seq ASC`,
-          [matchId, cycle, innings, asOfSeq],
-        );
-        if (wRes.rows.length === 0) {
-          return {
-            answer: `No wickets have fallen yet in Cycle #${cycle} Innings ${innings} (as of Seq #${asOfSeq}).`,
-            scope,
-            citations: [],
-            grounded: true,
-          };
-        }
-        const summary = wRes.rows
-          .map(
-            (w) =>
-              `${w.dismissed_batter} (${w.wicket_kind} b ${w.bowler} at ${w.score_runs_after}/${w.score_wickets_after})`,
-          )
-          .join('; ');
-        return {
-          answer: `${wRes.rows.length} wicket${wRes.rows.length === 1 ? '' : 's'} fallen in Cycle #${cycle} Innings ${innings}: ${summary} (as of Seq #${asOfSeq}).`,
-          scope,
-          citations: wRes.rows.map((r) => Number(r.seq)),
-          grounded: true,
-        };
-      }
-
-      case 'batter_stats':
-      case 'bowler_stats': {
-        const targetName = classification.targetName;
-        const batter = targetName
-          ? inn.batters.find((b) => b.name.toLowerCase() === targetName.toLowerCase())
-          : undefined;
-        const bowler = targetName
-          ? inn.bowlers.find((b) => b.name.toLowerCase() === targetName.toLowerCase())
-          : undefined;
-
-        if (batter && batter.balls > 0) {
-          const citeRes = await this.pool.query<{ seq: number }>(
+      switch (classification.intent) {
+        case 'top_scorer': {
+          const topRes = await client.query<{ batter: string; runs: string }>(
+            `SELECT batter, COALESCE(SUM(bat_runs), 0)::text AS runs
+             FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4
+             GROUP BY batter
+             ORDER BY COALESCE(SUM(bat_runs), 0) DESC, batter ASC`,
+            [matchId, cycle, innings, asOfSeq],
+          );
+          if (topRes.rows.length === 0) {
+            return {
+              answer: `No batter has scored off the bat yet in ${innLabel} (as of Seq #${asOfSeq}).`,
+              scope,
+              citations: [],
+              grounded: true,
+            };
+          }
+          const maxRuns = Number(topRes.rows[0]!.runs);
+          const tied = topRes.rows.filter((r) => Number(r.runs) === maxRuns).map((r) => r.batter);
+          const citeRes = await client.query<{ seq: number }>(
             `SELECT seq FROM balls
-             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND batter = $5
-             ORDER BY seq DESC LIMIT 4`,
-            [matchId, cycle, innings, asOfSeq, batter.name],
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND batter = ANY($5) AND bat_runs > 0
+             ORDER BY seq DESC LIMIT 5`,
+            [matchId, cycle, innings, asOfSeq, tied],
+          );
+          const citations = citeRes.rows.map((r) => Number(r.seq));
+          const leaderText =
+            tied.length > 1
+              ? `Tied top scorers in ${innLabel}: ${tied.join(' and ')} with ${maxRuns} runs each (excluding extras)`
+              : `${tied[0]} is the top scorer in ${innLabel} with ${maxRuns} runs (excluding extras)`;
+          return {
+            answer: `${leaderText}, as of Seq #${asOfSeq}.`,
+            scope,
+            citations,
+            grounded: true,
+          };
+        }
+
+        case 'leading_bowler': {
+          const bowlRes = await client.query<{ bowler: string; wkts: string; conceded: string }>(
+            `SELECT bowler,
+                    COUNT(*) FILTER (WHERE wicket)::text AS wkts,
+                    COALESCE(SUM(runs), 0)::text AS conceded
+             FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4
+             GROUP BY bowler
+             ORDER BY COUNT(*) FILTER (WHERE wicket) DESC, COALESCE(SUM(runs), 0) ASC, bowler ASC
+             LIMIT 3`,
+            [matchId, cycle, innings, asOfSeq],
+          );
+          if (bowlRes.rows.length === 0) {
+            return {
+              answer: `No bowling deliveries recorded yet in ${innLabel} (as of Seq #${asOfSeq}).`,
+              scope,
+              citations: [],
+              grounded: true,
+            };
+          }
+          const top = bowlRes.rows[0]!;
+          const wkts = Number(top.wkts);
+          const conceded = Number(top.conceded);
+          const citeRes = await client.query<{ seq: number }>(
+            `SELECT seq FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND bowler = $5
+             ORDER BY wicket DESC, seq DESC LIMIT 4`,
+            [matchId, cycle, innings, asOfSeq, top.bowler],
           );
           return {
-            answer: `${batter.name} has ${batter.runs} runs off ${batter.balls} balls (${batter.fours} fours, ${batter.sixes} sixes, ${batter.out ? batter.dismissalText ?? 'out' : 'not out'}) in Cycle #${cycle} Innings ${innings}, as of Seq #${asOfSeq}.`,
+            answer: `${top.bowler} leads the bowling in ${innLabel} with ${wkts} wicket${wkts === 1 ? '' : 's'} for ${conceded} runs conceded, as of Seq #${asOfSeq}.`,
             scope,
             citations: citeRes.rows.map((r) => Number(r.seq)),
             grounded: true,
           };
         }
-        if (bowler && (bowler.legalBalls > 0 || bowler.runs > 0)) {
+
+        case 'last_completed_over': {
+          // Derived purely from immutable balls bounded by seq <= asOfSeq (never mutable overs table)
+          const ovRes = await client.query<{
+            innings_no: number;
+            over_no: number;
+            total_runs: string;
+            wickets: string;
+          }>(
+            `SELECT innings_no,
+                    over_no,
+                    COALESCE(SUM(runs), 0)::text AS total_runs,
+                    COUNT(*) FILTER (WHERE wicket)::text AS wickets
+             FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND seq <= $3
+             GROUP BY innings_no, over_no
+             HAVING COUNT(*) FILTER (WHERE legal) = 6
+             ORDER BY innings_no DESC, over_no DESC
+             LIMIT 1`,
+            [matchId, cycle, asOfSeq],
+          );
+          const ov = ovRes.rows[0];
+          if (!ov) {
+            return {
+              answer: `No over has completed yet across Cycle #${cycle} (full current match), as of Seq #${asOfSeq}.`,
+              scope,
+              citations: [],
+              grounded: true,
+            };
+          }
+          const citeRes = await client.query<{ seq: number }>(
+            `SELECT seq FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND over_no = $4 AND seq <= $5
+             ORDER BY seq ASC`,
+            [matchId, cycle, ov.innings_no, ov.over_no, asOfSeq],
+          );
+          const overScopeLabel =
+            Number(ov.innings_no) === innings
+              ? `Cycle #${cycle}, Innings ${ov.innings_no} (current innings)`
+              : `Cycle #${cycle}, Innings ${ov.innings_no} (previous innings)`;
+          const wkts = Number(ov.wickets);
           return {
-            answer: `${bowler.name} has ${bowler.wickets} wicket${bowler.wickets === 1 ? '' : 's'} for ${bowler.runs} runs in ${formatOvers(bowler.legalBalls)} overs in Cycle #${cycle} Innings ${innings}, as of Seq #${asOfSeq}.`,
+            answer: `In the last completed over (${overScopeLabel}, Over ${ov.over_no}), ${ov.total_runs} runs and ${wkts} wicket${wkts === 1 ? '' : 's'} were recorded (as of Seq #${asOfSeq}).`,
+            scope,
+            citations: citeRes.rows.map((r) => Number(r.seq)),
+            grounded: true,
+          };
+        }
+
+        case 'over_runs': {
+          const targetOver = classification.targetOver ?? 1;
+          const ovRes = await client.query<{
+            total_runs: string;
+            wickets: string;
+            legal_balls: string;
+          }>(
+            `SELECT COALESCE(SUM(runs), 0)::text AS total_runs,
+                    COUNT(*) FILTER (WHERE wicket)::text AS wickets,
+                    COUNT(*) FILTER (WHERE legal)::text AS legal_balls
+             FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND over_no = $4 AND seq <= $5`,
+            [matchId, cycle, innings, targetOver, asOfSeq],
+          );
+          const ov = ovRes.rows[0];
+          const citeRes = await client.query<{ seq: number }>(
+            `SELECT seq FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND over_no = $4 AND seq <= $5
+             ORDER BY seq ASC`,
+            [matchId, cycle, innings, targetOver, asOfSeq],
+          );
+          if (!ov || citeRes.rows.length === 0) {
+            return {
+              answer: `Over ${targetOver} has not started yet in ${innLabel} (as of Seq #${asOfSeq}).`,
+              scope,
+              citations: [],
+              grounded: true,
+            };
+          }
+          const completed = Number(ov.legal_balls) >= 6;
+          const wkts = Number(ov.wickets);
+          return {
+            answer: `Over ${targetOver} (${completed ? 'completed' : `in progress, ${ov.legal_balls}/6 legal balls`}) in ${innLabel} has ${ov.total_runs} runs and ${wkts} wicket${wkts === 1 ? '' : 's'} as of Seq #${asOfSeq}.`,
+            scope,
+            citations: citeRes.rows.map((r) => Number(r.seq)),
+            grounded: true,
+          };
+        }
+
+        case 'current_score': {
+          const oversStr = formatOvers(inn.legalBalls);
+          const crr = inn.legalBalls > 0 ? ((inn.runs * 6) / inn.legalBalls).toFixed(2) : '0.00';
+          const chase =
+            inn.inningsNo === 2 && inn.target !== null
+              ? ` Target is ${inn.target} (need ${Math.max(0, inn.target - inn.runs)} from ${Math.max(0, 120 - inn.legalBalls)} balls).`
+              : '';
+          return {
+            answer: `${inn.battingCode} is ${inn.runs}/${inn.wickets} after ${oversStr} overs in ${innLabel} (CRR ${crr}).${chase} (As of Seq #${asOfSeq}).`,
+            scope,
+            citations: asOfSeq > 0 ? [asOfSeq] : [],
+            grounded: true,
+          };
+        }
+
+        case 'match_scope_summary': {
+          const oversStr = formatOvers(inn.legalBalls);
+          const parts: string[] = [];
+          if (state.innings1Summary) {
+            const s1 = state.innings1Summary;
+            parts.push(
+              `Innings 1 (previous innings): ${s1.battingCode} scored ${s1.runs}/${s1.wickets} (${s1.overs} ov)`,
+            );
+          }
+          parts.push(
+            `Innings ${innings} (current innings): ${inn.battingCode} ${inn.runs}/${inn.wickets} (${oversStr} ov${inn.target !== null ? `, target ${inn.target}` : ''})`,
+          );
+          if (state.lastResult) parts.push(`Latest result: ${state.lastResult}`);
+          return {
+            answer: `Full current match Cycle #${cycle} summary (as of Seq #${asOfSeq}): ${parts.join('; ')}.`,
+            scope,
+            citations: asOfSeq > 0 ? [asOfSeq] : [],
+            grounded: true,
+          };
+        }
+
+        case 'extras_summary': {
+          const citeRes = await client.query<{ seq: number; extras_type: string; extras: number }>(
+            `SELECT seq, extras_type, extras FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND extras > 0
+             ORDER BY seq DESC LIMIT 6`,
+            [matchId, cycle, innings, asOfSeq],
+          );
+          const totalExtras = inn.extrasWide + inn.extrasNoball;
+          return {
+            answer: `Total extras in ${innLabel}: ${totalExtras} (${inn.extrasWide} wides, ${inn.extrasNoball} no-balls), as of Seq #${asOfSeq}.`,
+            scope,
+            citations: citeRes.rows.map((r) => Number(r.seq)),
+            grounded: true,
+          };
+        }
+
+        case 'boundaries_summary': {
+          const bRes = await client.query<{
+            fours: string;
+            sixes: string;
+          }>(
+            `SELECT COUNT(*) FILTER (WHERE bat_runs = 4)::text AS fours,
+                    COUNT(*) FILTER (WHERE bat_runs = 6)::text AS sixes
+             FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4`,
+            [matchId, cycle, innings, asOfSeq],
+          );
+          const fours = Number(bRes.rows[0]?.fours ?? 0);
+          const sixes = Number(bRes.rows[0]?.sixes ?? 0);
+          const boundaryRuns = fours * 4 + sixes * 6;
+          const citeRes = await client.query<{ seq: number }>(
+            `SELECT seq FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND bat_runs IN (4, 6)
+             ORDER BY seq DESC LIMIT 6`,
+            [matchId, cycle, innings, asOfSeq],
+          );
+          return {
+            answer: `Boundaries in ${innLabel}: ${fours} fours and ${sixes} sixes (${boundaryRuns} boundary runs total), as of Seq #${asOfSeq}.`,
+            scope,
+            citations: citeRes.rows.map((r) => Number(r.seq)),
+            grounded: true,
+          };
+        }
+
+        case 'partnership_summary': {
+          const seqBalls = await client.query<BallStatRow>(
+            `SELECT seq, innings_no, over_no, legal, batter, non_striker, bowler, runs, bat_runs, extras, extras_type, wicket, wicket_kind, dismissed_batter
+             FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4
+             ORDER BY seq ASC`,
+            [matchId, cycle, innings, asOfSeq],
+          );
+          if (seqBalls.rows.length === 0) {
+            return {
+              answer: `No partnership deliveries recorded yet in ${innLabel} (as of Seq #${asOfSeq}).`,
+              scope,
+              citations: [],
+              grounded: true,
+            };
+          }
+
+          let curRuns = 0;
+          let curLegal = 0;
+          let bestRuns = 0;
+          let bestLegal = 0;
+          let curSeqs: number[] = [];
+          let lastPair = '';
+
+          for (const b of seqBalls.rows) {
+            curRuns += Number(b.runs);
+            if (b.legal) curLegal += 1;
+            curSeqs.push(Number(b.seq));
+            lastPair = `${b.batter} & ${b.non_striker}`;
+            if (curRuns > bestRuns) {
+              bestRuns = curRuns;
+              bestLegal = curLegal;
+            }
+            if (b.wicket) {
+              curRuns = 0;
+              curLegal = 0;
+              curSeqs = [];
+            }
+          }
+
+          const citeSeqs =
+            curSeqs.length > 0 ? curSeqs.slice(-4) : [Number(seqBalls.rows[seqBalls.rows.length - 1]!.seq)];
+          return {
+            answer: `Current stand (${lastPair}) in ${innLabel}: ${curRuns} runs off ${curLegal} legal balls; highest stand in innings is ${bestRuns} runs (${bestLegal} balls), as of Seq #${asOfSeq}.`,
+            scope,
+            citations: citeSeqs,
+            grounded: true,
+          };
+        }
+
+        case 'wickets_summary': {
+          const wRes = await client.query<{
+            seq: number;
+            dismissed_batter: string;
+            bowler: string;
+            wicket_kind: string;
+            score_runs_after: number;
+            score_wickets_after: number;
+          }>(
+            `SELECT seq, dismissed_batter, bowler, wicket_kind, score_runs_after, score_wickets_after
+             FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND wicket = true
+             ORDER BY seq ASC`,
+            [matchId, cycle, innings, asOfSeq],
+          );
+          if (wRes.rows.length === 0) {
+            return {
+              answer: `No wickets have fallen yet in ${innLabel} (as of Seq #${asOfSeq}).`,
+              scope,
+              citations: [],
+              grounded: true,
+            };
+          }
+          const summary = wRes.rows
+            .map(
+              (w) =>
+                `${w.dismissed_batter} (${w.wicket_kind} b ${w.bowler} at ${w.score_runs_after}/${w.score_wickets_after})`,
+            )
+            .join('; ');
+          return {
+            answer: `${wRes.rows.length} wicket${wRes.rows.length === 1 ? '' : 's'} fallen in ${innLabel}: ${summary} (as of Seq #${asOfSeq}).`,
+            scope,
+            citations: wRes.rows.map((r) => Number(r.seq)),
+            grounded: true,
+          };
+        }
+
+        case 'batter_stats':
+        case 'bowler_stats': {
+          const targetName = classification.targetName;
+          const curBatter = targetName
+            ? inn.batters.find((b) => b.name.toLowerCase() === targetName.toLowerCase())
+            : undefined;
+          const curBowler = targetName
+            ? inn.bowlers.find((b) => b.name.toLowerCase() === targetName.toLowerCase())
+            : undefined;
+          const prevBatter = targetName
+            ? state.innings1Summary?.batters.find(
+                (b) => b.name.toLowerCase() === targetName.toLowerCase(),
+              )
+            : undefined;
+          const prevBowler = targetName
+            ? state.innings1Summary?.bowlers.find(
+                (b) => b.name.toLowerCase() === targetName.toLowerCase(),
+              )
+            : undefined;
+
+          if (curBatter && curBatter.balls > 0) {
+            const citeRes = await client.query<{ seq: number }>(
+              `SELECT seq FROM balls
+               WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND batter = $5
+               ORDER BY seq DESC LIMIT 4`,
+              [matchId, cycle, innings, asOfSeq, curBatter.name],
+            );
+            return {
+              answer: `${curBatter.name} has ${curBatter.runs} runs off ${curBatter.balls} balls (${curBatter.fours} fours, ${curBatter.sixes} sixes, ${curBatter.out ? curBatter.dismissalText ?? 'out' : 'not out'}) in ${innLabel}, as of Seq #${asOfSeq}.`,
+              scope,
+              citations: citeRes.rows.map((r) => Number(r.seq)),
+              grounded: true,
+            };
+          }
+          if (curBowler && (curBowler.legalBalls > 0 || curBowler.runs > 0)) {
+            const citeRes = await client.query<{ seq: number }>(
+              `SELECT seq FROM balls
+               WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND bowler = $5
+               ORDER BY wicket DESC, seq DESC LIMIT 4`,
+              [matchId, cycle, innings, asOfSeq, curBowler.name],
+            );
+            return {
+              answer: `${curBowler.name} has ${curBowler.wickets} wicket${curBowler.wickets === 1 ? '' : 's'} for ${curBowler.runs} runs in ${formatOvers(curBowler.legalBalls)} overs in ${innLabel}, as of Seq #${asOfSeq}.`,
+              scope,
+              citations: citeRes.rows.map((r) => Number(r.seq)),
+              grounded: true,
+            };
+          }
+          if (prevBatter && prevBatter.balls > 0) {
+            const citeRes = await client.query<{ seq: number }>(
+              `SELECT seq FROM balls
+               WHERE match_id = $1 AND cycle = $2 AND innings_no = 1 AND seq <= $3 AND batter = $4
+               ORDER BY seq DESC LIMIT 4`,
+              [matchId, cycle, asOfSeq, prevBatter.name],
+            );
+            return {
+              answer: `${prevBatter.name} scored ${prevBatter.runs} runs off ${prevBatter.balls} balls (${prevBatter.fours} fours, ${prevBatter.sixes} sixes, ${prevBatter.out ? prevBatter.dismissalText ?? 'out' : 'not out'}) in Cycle #${cycle}, Innings 1 (previous innings), as of Seq #${asOfSeq}.`,
+              scope,
+              citations: citeRes.rows.map((r) => Number(r.seq)),
+              grounded: true,
+            };
+          }
+          if (prevBowler && (prevBowler.legalBalls > 0 || prevBowler.runs > 0)) {
+            const citeRes = await client.query<{ seq: number }>(
+              `SELECT seq FROM balls
+               WHERE match_id = $1 AND cycle = $2 AND innings_no = 1 AND seq <= $3 AND bowler = $4
+               ORDER BY wicket DESC, seq DESC LIMIT 4`,
+              [matchId, cycle, asOfSeq, prevBowler.name],
+            );
+            return {
+              answer: `${prevBowler.name} took ${prevBowler.wickets} wicket${prevBowler.wickets === 1 ? '' : 's'} for ${prevBowler.runs} runs in ${formatOvers(prevBowler.legalBalls)} overs in Cycle #${cycle}, Innings 1 (previous innings), as of Seq #${asOfSeq}.`,
+              scope,
+              citations: citeRes.rows.map((r) => Number(r.seq)),
+              grounded: true,
+            };
+          }
+          return {
+            answer: `${targetName ?? 'That player'} has not batted or bowled yet in Cycle #${cycle} (as of Seq #${asOfSeq}).`,
             scope,
             citations: [],
             grounded: true,
           };
         }
-        return {
-          answer: `${targetName ?? 'That player'} has not batted or bowled yet in Cycle #${cycle} Innings ${innings} (as of Seq #${asOfSeq}).`,
-          scope,
-          citations: [],
-          grounded: true,
-        };
-      }
 
-      case 'unsupported':
-      default:
-        return {
-          answer: `I can only answer factual questions verified by the stored match database (scores, top batters, bowling figures, overs, wickets, extras). Tactical reasons, future outcomes, or unrecorded claims are not in the match log (Cycle #${cycle}, Innings ${innings}, as of Seq #${asOfSeq}).`,
-          scope,
-          citations: [],
-          grounded: false,
-        };
-    }
+        case 'unsupported':
+        default:
+          return {
+            answer: `I can only answer factual questions verified by the stored match database (scores, top batters, bowling figures, partnerships, boundaries, overs, wickets, extras). Tactical reasons, future outcomes, or unrecorded claims are not in the match log (${innLabel}, as of Seq #${asOfSeq}).`,
+            scope,
+            citations: [],
+            grounded: false,
+          };
+      }
+    });
   }
 }

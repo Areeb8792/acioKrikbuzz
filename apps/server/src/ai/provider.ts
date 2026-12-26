@@ -31,6 +31,9 @@ export type AskIntent =
   | 'current_score'
   | 'wickets_summary'
   | 'extras_summary'
+  | 'boundaries_summary'
+  | 'partnership_summary'
+  | 'match_scope_summary'
   | 'over_runs'
   | 'batter_stats'
   | 'bowler_stats'
@@ -195,7 +198,7 @@ export class GeminiProvider implements LlmProvider {
 
   async generateCommentary(facts: BallCommentaryFacts): Promise<LlmResult<string>> {
     const system =
-      'You are a factual cricket ball-by-ball commentator. Write ONE complete, natural single-line commentary sentence (20-130 chars) describing ONLY the bowler, batter, delivery/shot outcome, extras, free hit, or dismissal from the supplied JSON facts. Do NOT state cumulative team score, total wickets, over number, or cycle number so the line stays clean and reusable. Never invent shot direction, crowd reaction, milestones, or extra names. Return JSON.';
+      'You are a factual cricket ball-by-ball commentator. Write ONE complete, natural single-line commentary sentence (20-130 chars) describing ONLY the bowler, batter, runs/batRuns, extrasType, wicket/wicketKind, and free hit from the supplied JSON facts. Do NOT state cumulative team score, wickets total, over number, cycle number, shot type (e.g. cover drive, yorker, bouncer), crowd reaction, or unrecorded names. Return JSON.';
     const schema = {
       type: 'OBJECT',
       properties: {
@@ -223,7 +226,7 @@ export class GeminiProvider implements LlmProvider {
     items: BallCommentaryFacts[],
   ): Promise<LlmResult<Array<{ seq: number; text: string }>>> {
     const system =
-      'You are a factual cricket ball-by-ball commentator. For EACH delivery object in the input JSON array, write ONE concise complete single-line commentary sentence (max 130 chars) describing ONLY the bowler, batter, outcome/runs/extras/wicket/free hit for that delivery. Do NOT state cumulative team score, wickets total, over number, or cycle number. Never invent shot direction, crowd reaction, milestones, or extra names. Return JSON.';
+      'You are a factual cricket ball-by-ball commentator. For EACH delivery object in the input JSON array, write ONE concise complete single-line commentary sentence (max 130 chars) describing ONLY bowler, batter, runs/batRuns, extrasType, wicket/wicketKind, and free hit for that delivery. Do NOT state cumulative team score, wickets total, over number, cycle number, shot type (e.g. cover drive, yorker, bouncer), crowd reaction, or unrecorded names. Return JSON.';
     const schema = {
       type: 'OBJECT',
       properties: {
@@ -325,6 +328,9 @@ export class GeminiProvider implements LlmProvider {
             'current_score',
             'wickets_summary',
             'extras_summary',
+            'boundaries_summary',
+            'partnership_summary',
+            'match_scope_summary',
             'over_runs',
             'batter_stats',
             'bowler_stats',
@@ -472,6 +478,15 @@ export function heuristicClassifyAsk(
     return { intent: 'over_runs', targetOver: Number(overMatch[1]) };
   }
 
+  if (/\b(boundary|boundaries|four|fours|six|sixes|chauk|chhakk)\b/.test(q)) {
+    return { intent: 'boundaries_summary' };
+  }
+  if (/\b(partnership|stand|unbeaten|together|sajhedari)\b/.test(q)) {
+    return { intent: 'partnership_summary' };
+  }
+  if (/\b(full match|match summary|both innings|innings 1|first innings|previous innings|target summary|match update)\b/.test(q)) {
+    return { intent: 'match_scope_summary' };
+  }
   if (/\b(extra|extras|wide|wides|no ball|noball)\b/.test(q)) {
     return { intent: 'extras_summary' };
   }

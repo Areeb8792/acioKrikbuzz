@@ -772,6 +772,17 @@
   box-shadow: 0 -2px 0 var(--wicket-bright);
 }
 
+.over-bar-fill--live {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(242, 206, 136, 0.72),
+    rgba(242, 206, 136, 0.72) 4px,
+    rgba(196, 154, 82, 0.25) 4px,
+    rgba(196, 154, 82, 0.25) 8px
+  );
+  border: 1px dashed var(--brass-edge);
+}
+
 .over-bar-label {
   font-family: var(--font-mono);
   font-size: 0.65rem;

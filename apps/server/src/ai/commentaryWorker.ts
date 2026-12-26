@@ -1,7 +1,12 @@
 import crypto from 'node:crypto';
 import type { Pool } from 'pg';
 import type { CommentaryEvent } from '@krikbuzz/contracts';
+import { TEAM_AUS, TEAM_IND } from '../cricket/squads.js';
 import type { BallCommentaryFacts, LlmProvider } from './provider.js';
+
+const ALL_SQUAD_NAMES = Array.from(
+  new Set([...TEAM_IND.batters, ...TEAM_IND.bowlers, ...TEAM_AUS.batters, ...TEAM_AUS.bowlers]),
+);
 
 export interface CommentaryWorkerOptions {
   pollIntervalMs?: number;
@@ -37,7 +42,9 @@ export function computeFactHash(facts: BallCommentaryFacts): string {
         phase,
         batter: facts.batter,
         bowler: facts.bowler,
+        runs: facts.runs,
         batRuns: facts.batRuns,
+        extras: facts.extras,
         extrasType: facts.extrasType,
         wicket: facts.wicket,
         wicketKind: facts.wicketKind,
@@ -47,9 +54,15 @@ export function computeFactHash(facts: BallCommentaryFacts): string {
     .digest('hex');
 }
 
+const UNRECORDED_SHOT_OR_MILESTONE_RE =
+  /\b(cover drive|square drive|straight drive|on drive|pull shot|hook shot|sweep|reverse sweep|scoop|uppercut|yorker|bouncer|googly|doosra|carrom|flipper|slow ball|slower ball|crowd roars|stadium|fifty|half-century|half century|century|ton|hat-trick|hat trick)\b/i;
+
 export function validateCommentaryLine(text: string, facts: BallCommentaryFacts): boolean {
   const clean = text.trim();
   if (!clean || clean.length > 180) return false;
+  const lower = clean.toLowerCase();
+
+  // 1. Numeric grounding check
   const nums = clean.match(/\b\d+\b/g) ?? [];
   const overNum = String(Number(facts.overs.split('.')[0] ?? 0) + 1);
   const allowedNums = new Set([
@@ -66,6 +79,59 @@ export function validateCommentaryLine(text: string, facts: BallCommentaryFacts)
   for (const n of nums) {
     if (!allowedNums.has(n)) return false;
   }
+
+  // 2. Player-name grounding: must mention batter or bowler surname, and NEVER an uninvolved player
+  const batterLast = facts.batter.split(/\s+/).pop()?.toLowerCase() ?? '';
+  const bowlerLast = facts.bowler.split(/\s+/).pop()?.toLowerCase() ?? '';
+  if (!lower.includes(batterLast) && !lower.includes(bowlerLast)) {
+    return false;
+  }
+  for (const p of ALL_SQUAD_NAMES) {
+    if (p === facts.batter || p === facts.bowler) continue;
+    const pLast = p.split(/\s+/).pop()?.toLowerCase() ?? '';
+    if (pLast && new RegExp(`\\b${pLast.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(clean)) {
+      return false;
+    }
+  }
+
+  // 3. Semantic wicket grounding
+  if (!facts.wicket) {
+    if (/\b(wicket|bowled|caught|dismissed|departs|clean bowled|timber|strikes!)\b/i.test(clean)) {
+      return false;
+    }
+    if (/\b(is out|out!|out\.)\b/i.test(clean)) {
+      return false;
+    }
+  } else {
+    if (!/\b(wicket|out|bowled|caught|dismissed)\b/i.test(clean)) {
+      return false;
+    }
+    if (facts.wicketKind === 'bowled' && /\bcaught\b/i.test(clean)) return false;
+    if (facts.wicketKind === 'caught' && /\bbowled\b/i.test(clean)) return false;
+  }
+
+  // 4. Semantic boundary & run outcome grounding
+  if (facts.batRuns !== 4 && /\b(four|boundary)\b/i.test(clean)) return false;
+  if (facts.batRuns !== 6 && /\b(six|maximum|clears the rope|over the ropes)\b/i.test(clean)) return false;
+  if (facts.batRuns === 4 && /\b(dot ball|no run|single|two runs|three runs|six|maximum)\b/i.test(clean)) {
+    return false;
+  }
+  if (facts.batRuns === 6 && /\b(dot ball|no run|single|two runs|three runs|four|boundary)\b/i.test(clean)) {
+    return false;
+  }
+
+  // 5. Semantic extras & free-hit grounding
+  if (facts.extrasType !== 'wide' && /\b(wide|wides)\b/i.test(clean)) return false;
+  if (facts.extrasType !== 'noball' && /\b(no-ball|no ball|noball)\b/i.test(clean)) return false;
+  if (facts.extrasType === 'wide' && !/\bwide\b/i.test(clean)) return false;
+  if (facts.extrasType === 'noball' && !/\b(no-ball|no ball|noball)\b/i.test(clean)) return false;
+  if (!facts.isFreeHit && facts.extrasType !== 'noball' && /\bfree hit\b/i.test(clean)) {
+    return false;
+  }
+
+  // 6. Reject fabricated shot types, delivery styles, or crowd/milestone claims
+  if (UNRECORDED_SHOT_OR_MILESTONE_RE.test(clean)) return false;
+
   return true;
 }
 

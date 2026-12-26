@@ -164,11 +164,22 @@ export function createMatchRouter(
   });
 
   router.get('/:id/balls', async (req, res) => {
-    const matchId = req.params.id;
+    const matchId = String(req.params.id ?? '');
     const since = parseNonNegativeSeq(req.query.since);
     if (since === null) {
       res.status(400).json({ error: 'Query parameter "since" must be a non-negative safe integer' });
       return;
+    }
+
+    const rawLimit = req.query.limit;
+    let limit: number | null = null;
+    if (rawLimit !== undefined) {
+      const n = Number(rawLimit);
+      if (!Number.isInteger(n) || n < 1 || n > 5000) {
+        res.status(400).json({ error: 'Query parameter "limit" must be an integer between 1 and 5000' });
+        return;
+      }
+      limit = n;
     }
 
     const matchExists = await pool.query('SELECT 1 FROM matches WHERE id = $1', [matchId]);
@@ -177,8 +188,52 @@ export function createMatchRouter(
       return;
     }
 
-    const balls = await queryBallsSince(pool, matchId, since);
-    res.status(200).json({ balls });
+    // Optional bounded cursor pagination for internal/large-history consumers
+    if (limit !== null) {
+      const rows = await queryBallsSince(pool, matchId, since, limit + 1);
+      const hasMore = rows.length > limit;
+      const page = hasMore ? rows.slice(0, limit) : rows;
+      const nextSince = page.length > 0 ? page[page.length - 1]!.seq : since;
+      res.status(200).json({ balls: page, hasMore, nextSince });
+      return;
+    }
+
+    // Default organizer-compatible contract {"balls":[...]} streamed in 1,000-row keyset chunks
+    // so multi-million-row histories stay constant-memory (< 10 MiB heap).
+    const CHUNK_SIZE = 1000;
+    let cursor = since;
+    let first = true;
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
+    res.status(200);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.write('{"balls":[');
+
+    try {
+      while (!clientClosed) {
+        const chunk = await queryBallsSince(pool, matchId, cursor, CHUNK_SIZE);
+        if (chunk.length === 0) break;
+        for (const ball of chunk) {
+          const piece = (first ? '' : ',') + JSON.stringify(ball);
+          first = false;
+          if (!res.write(piece)) {
+            await new Promise<void>((resolve) => res.once('drain', resolve));
+          }
+        }
+        cursor = chunk[chunk.length - 1]!.seq;
+        if (chunk.length < CHUNK_SIZE) break;
+      }
+      if (!clientClosed) {
+        res.end(']}');
+      }
+    } catch {
+      if (!res.writableEnded) {
+        res.end(']}');
+      }
+    }
   });
 
   router.get('/:id/balls/:seq', async (req, res) => {

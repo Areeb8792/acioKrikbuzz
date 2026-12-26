@@ -301,6 +301,20 @@ export function PredictionsPanel({
         <section className="panel" aria-label="Your prediction history">
           <div className="panel-header">
             <h2 className="panel-title">My Prediction History</h2>
+            {myPredictions.length > 0 && (() => {
+              const settled = myPredictions.filter((p) => p.status === 'settled');
+              const exactCount = settled.filter((p) => p.points === 10).length;
+              const adjCount = settled.filter((p) => p.points === 3).length;
+              const totalPts = settled.reduce((acc, p) => acc + (p.points ?? 0), 0);
+              const hitRate = settled.length > 0
+                ? Math.round(((exactCount + adjCount) / settled.length) * 100)
+                : 0;
+              return (
+                <span className="cycle-tag tabular" style={{ color: 'var(--brass-edge)' }}>
+                  {totalPts} pts · {hitRate}% accuracy ({exactCount} exact · {adjCount} adj)
+                </span>
+              );
+            })()}
           </div>
           {myPredictions.length === 0 ? (
             <div style={{ fontSize: '0.85rem', color: 'var(--muted)' }}>
@@ -314,8 +328,21 @@ export function PredictionsPanel({
                     <strong className="tabular">
                       Cycle #{p.cycle} · Inn {p.innings} · Over {p.over} ({p.bucket})
                     </strong>
-                    <span className="cycle-tag">
-                      {p.status === 'settled' ? `${p.points ?? 0} pts` : p.status}
+                    <span
+                      className="cycle-tag tabular"
+                      style={
+                        p.points === 10
+                          ? { color: 'var(--recovery)', borderColor: 'rgba(140, 213, 186, 0.4)' }
+                          : p.status === 'void'
+                            ? { color: 'var(--muted)' }
+                            : undefined
+                      }
+                    >
+                      {p.status === 'settled'
+                        ? `+${p.points ?? 0} pts`
+                        : p.status === 'pending'
+                          ? 'Locked · Pending'
+                          : 'Void'}
                     </span>
                   </div>
                   <div style={{ fontSize: '0.78rem', color: 'var(--secondary)', marginTop: 4 }}>
