@@ -231,6 +231,67 @@ export class CommentaryWorker {
       return 0;
     }
 
+    let completed = 0;
+
+    if (this.cacheEquivalentFacts && (options.coalesce || !this.canIssueLiveCall())) {
+      // Opportunistically resolve newest pending jobs matching validated cached signatures
+      // so live incoming deliveries receive cached_ai commentary without head-of-line blocking during 429 cooldowns.
+      const fastClaim = await this.pool.query<{
+        id: string;
+        match_id: string;
+        seq: number;
+        payload_json: BallCommentaryFacts;
+      }>(
+        `UPDATE ai_jobs
+         SET state = 'leased',
+             lease_until = now() + interval '20 seconds',
+             updated_at = now()
+         WHERE id IN (
+           SELECT id FROM ai_jobs
+           WHERE task = 'commentary'
+             AND (state = 'pending' OR (state = 'leased' AND lease_until < now()))
+           ORDER BY seq DESC
+           LIMIT 25
+           FOR UPDATE SKIP LOCKED
+         )
+         RETURNING id, match_id, seq, payload_json`,
+      );
+      for (const job of fastClaim.rows) {
+        const facts = job.payload_json;
+        const factHash = computeFactHash(facts);
+        const cached = await this.pool.query<{ text: string; model: string | null }>(
+          `SELECT text, model FROM ball_commentary
+           WHERE fact_hash = $1 AND source = 'ai'
+           ORDER BY generated_at DESC LIMIT 3`,
+          [factHash],
+        );
+        const validCached = cached.rows.find((row) => validateCommentaryLine(row.text, facts));
+        if (validCached) {
+          this.metrics.cacheHits += 1;
+          await this.saveAndBroadcast(
+            job.id,
+            job.match_id,
+            Number(job.seq),
+            facts.cycle,
+            factHash,
+            validCached.text,
+            'cached_ai',
+            validCached.model ?? undefined,
+          );
+          completed += 1;
+        } else {
+          await this.pool.query(
+            `UPDATE ai_jobs SET state = 'pending', lease_until = NULL, updated_at = now() WHERE id = $1`,
+            [job.id],
+          );
+        }
+      }
+    }
+
+    if (!this.canIssueLiveCall()) {
+      return completed;
+    }
+
     const claimed = await this.pool.query<{
       id: string;
       match_id: string;
@@ -259,9 +320,8 @@ export class CommentaryWorker {
       [limit],
     );
 
-    if (claimed.rows.length === 0) return 0;
+    if (claimed.rows.length === 0) return completed;
 
-    let completed = 0;
     const uncachedJobs: Array<{
       job: (typeof claimed.rows)[number];
       factHash: string;
