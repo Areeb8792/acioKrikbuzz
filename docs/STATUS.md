@@ -2,8 +2,9 @@
 
 **Deadline:** Sunday 27 December 2026, 11:59 PM IST  
 **Live Availability Target:** Through 31 January 2027 inclusive  
-**Database:** Neon PostgreSQL 17 (`proud-hat-75724343`, `aws-ap-southeast-1`) — `main` branch (`krikbuzz_dev`) & isolated `test` branch (`br-flat-union-bsjizubh`)  
-**AI Provider:** Google Gemini (`gemini-3.5-flash-lite` for commentary/moderation, `gemini-3.8-flash` for Ask/summaries; awaiting `LLM_API_KEY` for live verification)
+**Database:** Neon PostgreSQL 17 (`proud-hat-75724343`, `aws-ap-southeast-1`) — `main` (`krikbuzz_dev`), `test` (`br-flat-union-bsjizubh`), and isolated `production` (`br-bold-fire-bsq32sy5`)  
+**Repository:** https://github.com/Areeb8792/acioKrikbuzz  
+**AI Provider:** Google Gemini (`gemini-3.5-flash-lite` + `gemini-3.1-flash-lite` fallback for commentary/moderation; `gemini-3.8-flash` + `gemini-3.6-flash` fallback for Ask/summaries — live verified)
 
 ## Requirement Matrix
 
@@ -32,11 +33,12 @@
 - **Phase 5 (Finish Instrument, PWA & Polish):** Completed (`cfb477d`) — Offline PWA shell (`manifest.webmanifest`, `sw.js`, `icon.svg`) + IndexedDB public scorecard cache (`offlineCache.ts`), Voice Ask push-to-talk fallback, `/` keyboard shortcut, `ErrorBoundary`, Docker/Nginx ops configs (`ops/Dockerfile`, `ops/docker-compose.yml`, `ops/nginx.conf`), and full E2E verification (`phase5-full.spec.ts`).
 - **Phase 6 (Verification & Secret Scan):** Completed — Full regression suite (`typecheck`, `lint`, `test:unit`, `test:contract`, `test:integration`, `build`, `test:ws50`, `test:e2e`) and Git history secret scan (`SECRET_SCAN_CLEAN`) all passed. Live public deployment & live Gemini smoke (`test:ai-live`) remain pending host deployment & `LLM_API_KEY`.
 - **Phase 7 (Documentation & Handover):** Completed (`3eee37e`) — Wrote [README.md](../README.md), [ARCHITECTURE.md](../ARCHITECTURE.md), and [docs/AI_USAGE.md](AI_USAGE.md).
-- **Phase 8 (Production Hardening & Final Audit):** Local hardening complete; live AI, GitHub push & live deployment acceptance awaiting credentials/host authorization:
-  - Production guards added: `FakeTestProvider` forbidden when `NODE_ENV=production`, weak/placeholder `JWT_SECRET` rejected in production, WS `Origin` CSWSH guard (`403` on cross-site browser origins while keeping raw non-browser `ws` compatible), HTTP security headers + CSP, auth endpoint brute-force throttling (`30/60s`), bounded `RollingRateLimiter` map pruning, `CommentaryWorker` RPM pacing + `429` cooldown + live token/latency/queue metrics on `/api/ready`, Docker build job in `.github/workflows/ci.yml`, and isolated Neon `production` branch (`br-bold-fire-bsq32sy5`).
+- **Phase 8 (Production Hardening, GitHub Release & Sustained AI Audit):** Independent preparation complete; awaiting always-on hosting authorization for live public deployment:
+  - Production guards added: `FakeTestProvider` forbidden when `NODE_ENV=production`, weak/placeholder `JWT_SECRET` rejected in production, WS `Origin` CSWSH guard (`403` on cross-site browser origins while keeping raw non-browser `ws` compatible), HTTP security headers + CSP, auth endpoint brute-force throttling (`30/60s`), bounded `RollingRateLimiter` map pruning, coalesced 6-ball batching (`maxBatchWaitMs = 8500ms`) + exponential `429` cooldown + live token/latency/queue metrics on `/api/ready`, Docker build job in `.github/workflows/ci.yml`, and isolated Neon `production` branch (`br-bold-fire-bsq32sy5`, migrated cleanly with `001_init.sql`).
   - `npm audit`: 0 vulnerabilities across 407 dependencies.
-  - `apps/web/dist` bundle scan: `BUNDLE_SECRET_SCAN_CLEAN`.
+  - `apps/web/dist` bundle scan & full Git history secret scan: Clean.
   - Fresh `1440x900` (`phase8-desktop-1440.png`) and `390x844` (`phase8-mobile-390.png`) screenshots inspected.
+  - Sustained 60s live Gemini throughput audit (`npm run test:ai-audit`): `30/30` balls delivered and broadcasted, `6` Gemini calls (`avgBatchSize: 5.2`, `avgLatencyMs: 4853`), `0` errors, `0` quota backoffs, `0` pending/dead jobs after drain, and `86.9%` cache hit convergence by `5,000` balls (`1,292` unique hashes).
 
 ## Verification Evidence Log
 
@@ -51,4 +53,5 @@
 | 2026-12-26 16:48 | `npm run build --workspace=@krikbuzz/web && npm run test:e2e` | Chromium 161 + Neon `test` | `cfb477d` | PASS (2/2) | `phase2-instrument.spec.ts` + `phase5-full.spec.ts` |
 | 2026-12-26 16:52 | Secret scan + `typecheck && lint && test:unit && test:contract && test:integration && build && test:ws50 && test:e2e` | Local Node 24.24.0 + Neon `test` + Chromium 161 | `3eee37e` | PASS (21/21 + WS50 3000/3000) | `SECRET_SCAN_CLEAN`; WS50 publish max 5ms (`ge1000ms: 0`), commit max 842ms |
 | 2026-12-26 18:05 | `npm audit` + `typecheck && lint && test:unit && test:contract && test:integration && build` + bundle scan + `test:e2e` | Local Node 24.24.0 + Neon `test` + Chromium 161 | `57a2a81` | PASS (24/24) | `npm audit`: 0 vulnerabilities; `BUNDLE_SECRET_SCAN_CLEAN`; Unit 10/10 (`security.test.ts`), Contract 5/5, Integration 7/7 (incl. WS origin 403), E2E 2/2; `1440px` & `390px` screenshots verified |
-| 2026-12-26 18:19 | `npm run test:ai-live && npm run typecheck && npm run lint` | Live Gemini API + Neon `test` | Live AI update | PASS (3/3) | Live `gemini-3.5-flash-lite` + `gemini-3.8-flash`: commentary 1090ms/2719ms, 6-ball batch 1383ms (593/228 tokens), cacheHits=1, live moderation allow/block, live Ask English+Hinglish+injection refusal |
+| 2026-12-26 18:19 | `npm run test:ai-live && npm run typecheck && npm run lint` | Live Gemini API + Neon `test` | `fc5ca73` | PASS (3/3) | Live `gemini-3.5-flash-lite` + `gemini-3.8-flash`: commentary 1090ms/2719ms, 6-ball batch 1383ms (593/228 tokens), cacheHits=1, live moderation allow/block, live Ask English+Hinglish+injection refusal |
+| 2026-12-26 18:39 | `npm run test:ai-audit` + full checks (`typecheck`, `lint`, `unit`, `contract`, `integration`, `build`) | Live Gemini API + Neon `test` | HEAD (pre-commit) | PASS | 60s sustained audit: 30/30 balls, 6 API calls (`avgBatchSize: 5.2`), `aiErrors: 0`, `quotaBackoffs: 0`, `queueAfterDrain: 0`, 5k-ball cache hit `86.9%` (`1292` hashes); full check suite green |

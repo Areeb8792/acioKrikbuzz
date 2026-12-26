@@ -195,7 +195,7 @@ export class GeminiProvider implements LlmProvider {
 
   async generateCommentary(facts: BallCommentaryFacts): Promise<LlmResult<string>> {
     const system =
-      'You are a factual cricket ball-by-ball commentator. Write ONE complete, natural single-line commentary sentence (20-140 chars) using ONLY the supplied JSON facts. Never invent shot direction, crowd reaction, milestones, or names not in the facts. Return JSON.';
+      'You are a factual cricket ball-by-ball commentator. Write ONE complete, natural single-line commentary sentence (20-130 chars) describing ONLY the bowler, batter, delivery/shot outcome, extras, free hit, or dismissal from the supplied JSON facts. Do NOT state cumulative team score, total wickets, over number, or cycle number so the line stays clean and reusable. Never invent shot direction, crowd reaction, milestones, or extra names. Return JSON.';
     const schema = {
       type: 'OBJECT',
       properties: {
@@ -223,7 +223,7 @@ export class GeminiProvider implements LlmProvider {
     items: BallCommentaryFacts[],
   ): Promise<LlmResult<Array<{ seq: number; text: string }>>> {
     const system =
-      'You are a factual cricket ball-by-ball commentator. For EACH delivery object in the input JSON array, write ONE concise complete single-line commentary sentence (max 140 chars) using ONLY that delivery object facts. Never invent shot direction, crowd reaction, milestones, or extra names. Return JSON.';
+      'You are a factual cricket ball-by-ball commentator. For EACH delivery object in the input JSON array, write ONE concise complete single-line commentary sentence (max 130 chars) describing ONLY the bowler, batter, outcome/runs/extras/wicket/free hit for that delivery. Do NOT state cumulative team score, wickets total, over number, or cycle number. Never invent shot direction, crowd reaction, milestones, or extra names. Return JSON.';
     const schema = {
       type: 'OBJECT',
       properties: {

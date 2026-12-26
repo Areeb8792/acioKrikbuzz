@@ -24,6 +24,7 @@ export interface ServerConfig {
   aiCommentaryEnabled: boolean;
   aiCacheEquivalentFacts: boolean;
   aiCommentaryRpmLimit: number;
+  aiCommentaryBatchSize: number;
   adminBootstrapEmail: string | undefined;
   adminBootstrapPassword: string | undefined;
   adminBootstrapName: string;
@@ -85,6 +86,7 @@ export function loadConfig(): ServerConfig {
     aiCommentaryEnabled: (process.env.AI_COMMENTARY_ENABLED ?? 'true') !== 'false',
     aiCacheEquivalentFacts: (process.env.AI_CACHE_EQUIVALENT_FACTS ?? 'true') !== 'false',
     aiCommentaryRpmLimit: parsePositiveInt(process.env.AI_COMMENTARY_RPM_LIMIT, 10),
+    aiCommentaryBatchSize: Math.min(8, parsePositiveInt(process.env.AI_COMMENTARY_BATCH_SIZE, 6)),
     adminBootstrapEmail: process.env.ADMIN_BOOTSTRAP_EMAIL,
     adminBootstrapPassword: process.env.ADMIN_BOOTSTRAP_PASSWORD,
     adminBootstrapName: process.env.ADMIN_BOOTSTRAP_NAME ?? 'Match Referee',

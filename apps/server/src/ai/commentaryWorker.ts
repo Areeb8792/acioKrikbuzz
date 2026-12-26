@@ -8,6 +8,8 @@ export interface CommentaryWorkerOptions {
   maxAttempts?: number;
   cacheEquivalentFacts?: boolean;
   rpmLimit?: number;
+  batchSize?: number;
+  maxBatchWaitMs?: number;
   onCommentaryReady: (event: CommentaryEvent) => void;
 }
 
@@ -17,6 +19,8 @@ export interface CommentaryMetrics {
   aiErrors: number;
   quotaBackoffs: number;
   avgLatencyMs: number;
+  batchesProcessed: number;
+  avgBatchSize: number;
   totalPromptTokens: number;
   totalOutputTokens: number;
   cooldownUntil: string | null;
@@ -71,12 +75,16 @@ export class CommentaryWorker {
   private processing = false;
   private recentCallTimestamps: number[] = [];
   private cooldownUntilMs = 0;
+  private consecutive429s = 0;
   private totalLatencyMs = 0;
+  private totalBatchItems = 0;
 
   private readonly pollIntervalMs: number;
   private readonly maxAttempts: number;
   private readonly cacheEquivalentFacts: boolean;
   private readonly rpmLimit: number;
+  private readonly batchSize: number;
+  private readonly maxBatchWaitMs: number;
 
   public readonly metrics: CommentaryMetrics = {
     aiCalls: 0,
@@ -84,6 +92,8 @@ export class CommentaryWorker {
     aiErrors: 0,
     quotaBackoffs: 0,
     avgLatencyMs: 0,
+    batchesProcessed: 0,
+    avgBatchSize: 0,
     totalPromptTokens: 0,
     totalOutputTokens: 0,
     cooldownUntil: null,
@@ -94,10 +104,12 @@ export class CommentaryWorker {
     private readonly provider: LlmProvider,
     private readonly options: CommentaryWorkerOptions,
   ) {
-    this.pollIntervalMs = options.pollIntervalMs ?? 600;
+    this.pollIntervalMs = options.pollIntervalMs ?? 800;
     this.maxAttempts = options.maxAttempts ?? 4;
     this.cacheEquivalentFacts = options.cacheEquivalentFacts ?? true;
     this.rpmLimit = options.rpmLimit ?? 10;
+    this.batchSize = Math.min(8, Math.max(1, options.batchSize ?? 6));
+    this.maxBatchWaitMs = options.maxBatchWaitMs ?? 8500;
   }
 
   start(): void {
@@ -129,7 +141,7 @@ export class CommentaryWorker {
     if (this.stopped || this.processing) return;
     this.processing = true;
     try {
-      await this.processNextBatch(2);
+      await this.processNextBatch(this.batchSize, { coalesce: true });
     } catch {
       // Non-fatal; retry on next poll
     } finally {
@@ -145,7 +157,10 @@ export class CommentaryWorker {
     return this.recentCallTimestamps.length < this.rpmLimit;
   }
 
-  async processNextBatch(limit = 2): Promise<number> {
+  async processNextBatch(
+    limit = this.batchSize,
+    options: { coalesce?: boolean } = {},
+  ): Promise<number> {
     if (!this.provider.isConfigured()) {
       return 0;
     }
@@ -155,6 +170,7 @@ export class CommentaryWorker {
       match_id: string;
       seq: number;
       attempts: number;
+      created_at: Date;
       payload_json: BallCommentaryFacts;
     }>(
       `UPDATE ai_jobs
@@ -173,7 +189,7 @@ export class CommentaryWorker {
          LIMIT $1
          FOR UPDATE SKIP LOCKED
        )
-       RETURNING id, match_id, seq, attempts, payload_json`,
+       RETURNING id, match_id, seq, attempts, created_at, payload_json`,
       [limit],
     );
 
@@ -193,10 +209,11 @@ export class CommentaryWorker {
         const cached = await this.pool.query<{ text: string; model: string | null }>(
           `SELECT text, model FROM ball_commentary
            WHERE fact_hash = $1 AND source = 'ai'
-           ORDER BY generated_at DESC LIMIT 1`,
+           ORDER BY generated_at DESC LIMIT 3`,
           [factHash],
         );
-        if (cached.rows[0]) {
+        const validCached = cached.rows.find((row) => validateCommentaryLine(row.text, facts));
+        if (validCached) {
           this.metrics.cacheHits += 1;
           await this.saveAndBroadcast(
             job.id,
@@ -204,9 +221,9 @@ export class CommentaryWorker {
             Number(job.seq),
             facts.cycle,
             factHash,
-            cached.rows[0].text,
+            validCached.text,
             'cached_ai',
-            cached.rows[0].model ?? undefined,
+            validCached.model ?? undefined,
           );
           completed += 1;
           continue;
@@ -217,7 +234,7 @@ export class CommentaryWorker {
 
     if (uncachedJobs.length === 0) return completed;
 
-    if (!this.canIssueLiveCall()) {
+    const releaseUncached = async () => {
       for (const { job } of uncachedJobs) {
         await this.pool.query(
           `UPDATE ai_jobs
@@ -226,7 +243,20 @@ export class CommentaryWorker {
           [job.id],
         );
       }
+    };
+
+    if (!this.canIssueLiveCall()) {
+      await releaseUncached();
       return completed;
+    }
+
+    // In background daemon mode, coalesce up to batchSize uncached jobs (or until oldest waits maxBatchWaitMs)
+    if (options.coalesce && uncachedJobs.length < this.batchSize) {
+      const oldestAgeMs = Date.now() - new Date(uncachedJobs[0]!.job.created_at).getTime();
+      if (oldestAgeMs < this.maxBatchWaitMs) {
+        await releaseUncached();
+        return completed;
+      }
     }
 
     // Use validated batch commentary when >= 2 uncached deliveries are queued
@@ -238,7 +268,14 @@ export class CommentaryWorker {
           uncachedJobs.map((u) => u.job.payload_json),
         );
         const elapsed = Math.round(performance.now() - t0);
+        this.consecutive429s = 0;
+        this.metrics.cooldownUntil = null;
         this.metrics.aiCalls += 1;
+        this.metrics.batchesProcessed += 1;
+        this.totalBatchItems += uncachedJobs.length;
+        this.metrics.avgBatchSize = Number(
+          (this.totalBatchItems / this.metrics.batchesProcessed).toFixed(2),
+        );
         this.totalLatencyMs += elapsed;
         this.metrics.avgLatencyMs = Math.round(this.totalLatencyMs / this.metrics.aiCalls);
         this.metrics.totalPromptTokens += batchOut.promptTokens ?? 0;
@@ -293,6 +330,8 @@ export class CommentaryWorker {
           throw new Error('Generated commentary failed factual grounding check');
         }
 
+        this.consecutive429s = 0;
+        this.metrics.cooldownUntil = null;
         this.metrics.aiCalls += 1;
         this.totalLatencyMs += elapsed;
         this.metrics.avgLatencyMs = Math.round(this.totalLatencyMs / this.metrics.aiCalls);
@@ -377,7 +416,9 @@ export class CommentaryWorker {
     this.metrics.aiErrors += 1;
     if (msg.includes('429') || msg.toLowerCase().includes('quota')) {
       this.metrics.quotaBackoffs += 1;
-      this.cooldownUntilMs = Date.now() + 30000;
+      this.consecutive429s += 1;
+      const backoffMs = Math.min(300_000, 30_000 * 2 ** (this.consecutive429s - 1));
+      this.cooldownUntilMs = Date.now() + backoffMs;
       this.metrics.cooldownUntil = new Date(this.cooldownUntilMs).toISOString();
       for (const job of jobs) {
         await this.pool.query(

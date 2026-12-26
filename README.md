@@ -4,10 +4,11 @@ A real-time T20 cricket match centre built with an industrial skeuomorphic Match
 
 ## Project Status
 
-- **Local Development & Verification:** Complete across Phases 0–6 (unit, contract, PostgreSQL integration on Neon `test` branch, 50-client WS load proof, and Playwright E2E across `320px–1440px`).
-- **Live Public Deployment:** Pending deployment to always-on host (Docker & Nginx TLS proxy templates provided in `ops/`).
-- **Live Gemini Smoke Test:** Pending `LLM_API_KEY` configuration in `.env` (all M6 pipelines, guardrails, and outage behaviors verified deterministically with `FakeTestProvider`).
-- Detailed checklist and timestamped evidence: [docs/STATUS.md](docs/STATUS.md).
+- **Local & Live AI Verification:** Complete across Phases 0–8 (unit, contract, PostgreSQL integration on Neon `test` branch, 50-client WS load proof, Playwright E2E across `320px–1440px`, live Gemini 3.5/3.8 smoke tests, and 60s sustained live Gemini throughput audit).
+- **Isolated Production Database:** Neon PostgreSQL 17 `production` branch (`br-bold-fire-bsq32sy5`) migrated (`001_init.sql`) and clean-seeded.
+- **Public Repository:** [github.com/Areeb8792/acioKrikbuzz](https://github.com/Areeb8792/acioKrikbuzz).
+- **Live Public Deployment:** Pending host authorization & final external acceptance audit (Docker & Nginx TLS proxy templates provided in [ops/](ops/)).
+- Detailed checklist, screenshots ([docs/evidence/](docs/evidence/)), and timestamped evidence: [docs/STATUS.md](docs/STATUS.md).
 
 ## Feature Matrix
 
@@ -18,7 +19,7 @@ A real-time T20 cricket match centre built with an industrial skeuomorphic Match
 | M3 | Realtime WS + replay-before-live | Local Pass | Raw `ws` at `/ws?matchId=&since=`, register-before-HWM buffering, durable head reconciliation, 50-client proof |
 | M4 | Predictions & live leaderboard | Local Pass | Shared `matches` row lock, first-delivery lock (incl. wides), `10/3/0` scoring, WS `leaderboard` broadcast |
 | M5 | Fan chat, 429 rate limit, 422 moderation | Local Pass | Rolling 5/10s limiter (`429`), deterministic + AI moderation (`422`), fail-closed `503` on outage |
-| M6 | Non-blocking AI commentary & grounded Ask | Local Pass (Fake) / Pending Key (Live) | Lease-based `ai_jobs` worker, exact-fact-set cache, closed Ask intents + parameterized SQL + Ball Receipt citations |
+| M6 | Non-blocking AI commentary & grounded Ask | Local Pass (Live Gemini Verified) | Lease-based `ai_jobs` worker, 6-ball coalescing batches, validated exact-fact-set cache, closed Ask intents + parameterized SQL + Ball Receipt citations |
 | M7 | Responsive UX, a11y, tests, docs | Local Pass | `320px–1440px` zero overflow, self-hosted fonts, `Escape`/focus management, `prefers-reduced-motion` |
 | G1 | Two-instance Redis WS scaling | Deferred | Architecture documented; deferred to protect core stability |
 | G2 | Grounded innings summary (3 highlights) | Local Pass | Idempotent per `(match_id, cycle, innings_no)` with supporting ball/over citations |
@@ -74,7 +75,7 @@ A real-time T20 cricket match centre built with an industrial skeuomorphic Match
 | `DEMO_INTERVAL_MS`, `SIMULATOR_ENABLED` | Simulator delivery cadence (`2000` ms, capped `<= 3000` ms) |
 | `LLM_PROVIDER`, `LLM_API_KEY` | `gemini` or `fake`; supply Gemini API key for live AI |
 | `LLM_MODEL`, `LLM_MODERATION_MODEL`, `LLM_ASK_MODEL` | Defaults: `gemini-3.5-flash-lite` (commentary/moderation), `gemini-3.8-flash` (Ask) |
-| `AI_COMMENTARY_ENABLED`, `AI_CACHE_EQUIVALENT_FACTS` | Toggle async commentary worker and exact-fact-set reuse |
+| `AI_COMMENTARY_ENABLED`, `AI_CACHE_EQUIVALENT_FACTS`, `AI_COMMENTARY_RPM_LIMIT`, `AI_COMMENTARY_BATCH_SIZE` | Async commentary worker toggle, validated fact-hash cache reuse, RPM budget (`10`), and batch size (`6`) |
 
 ## Disposable Test Fan Accounts
 
@@ -118,6 +119,7 @@ npm run test:ws50
 npm run build
 npm run test:e2e
 npm run test:ai-live   # requires LLM_API_KEY
+npm run test:ai-audit  # 60s sustained live Gemini throughput + 5k-ball cache curve (requires LLM_API_KEY)
 ```
 
 ## AI Usage & Limitations
