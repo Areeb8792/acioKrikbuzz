@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { computeRequiredRate, formatOvers, summarizePartnerships, type AskResponse } from '@krikbuzz/contracts';
 import type { MatchReducerState } from '../cricket/reducer.js';
+import { TEAM_AUS, TEAM_IND } from '../cricket/squads.js';
 import {
   heuristicClassifyAsk,
   type AskIntentClassification,
@@ -97,6 +98,7 @@ export class GroundedAskService {
         ...preState.inningsState.bowlers.map((b) => b.name),
         ...(preState.innings1Summary?.batters.map((b) => b.name) ?? []),
         ...(preState.innings1Summary?.bowlers.map((b) => b.name) ?? []),
+        ...(matchId === 'demo' ? [...TEAM_IND.batters, ...TEAM_AUS.batters] : []),
       ]),
     );
 
@@ -578,85 +580,106 @@ export class GroundedAskService {
 
         case 'batter_stats':
         case 'bowler_stats': {
-          const targetName = classification.targetName;
-          const curBatter = targetName
-            ? inn.batters.find((b) => b.name.toLowerCase() === targetName.toLowerCase())
+          const targetName = classification.targetName?.trim();
+          const matchedRosterName = targetName
+            ? knownPlayers.find((p) => p.toLowerCase() === targetName.toLowerCase())
             : undefined;
-          const curBowler = targetName
-            ? inn.bowlers.find((b) => b.name.toLowerCase() === targetName.toLowerCase())
-            : undefined;
-          const prevBatter = targetName
-            ? state.innings1Summary?.batters.find(
-                (b) => b.name.toLowerCase() === targetName.toLowerCase(),
-              )
-            : undefined;
-          const prevBowler = targetName
-            ? state.innings1Summary?.bowlers.find(
-                (b) => b.name.toLowerCase() === targetName.toLowerCase(),
-              )
-            : undefined;
+          if (!matchedRosterName) {
+            return {
+              answer: `${targetName ? `Player "${targetName}"` : 'The requested player'} does not exist in the stored match roster for ${innLabel} (as of Seq #${asOfSeq}). Only active match squad players have recorded statistics.`,
+              scope,
+              citations: [],
+              grounded: false,
+            };
+          }
 
-          if (curBatter && curBatter.balls > 0) {
+          const curBatter = inn.batters.find((b) => b.name === matchedRosterName);
+          const curBowler = inn.bowlers.find((b) => b.name === matchedRosterName);
+          const prevBatter = state.innings1Summary?.batters.find(
+            (b) => b.name === matchedRosterName,
+          );
+          const prevBowler = state.innings1Summary?.bowlers.find(
+            (b) => b.name === matchedRosterName,
+          );
+
+          const formatBatterStat = async (
+            batter: NonNullable<typeof curBatter>,
+            inningsNo: number,
+            scopeText: string,
+            pastTense: boolean,
+          ) => {
             const citeRes = await client.query<{ seq: number }>(
               `SELECT seq FROM balls
                WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND batter = $5
                ORDER BY seq DESC LIMIT 4`,
-              [matchId, cycle, innings, asOfSeq, curBatter.name],
+              [matchId, cycle, inningsNo, asOfSeq, batter.name],
             );
+            const verb = pastTense ? 'scored' : 'has';
             return {
-              answer: `${curBatter.name} has ${curBatter.runs} runs off ${curBatter.balls} balls (${curBatter.fours} fours, ${curBatter.sixes} sixes, ${curBatter.out ? curBatter.dismissalText ?? 'out' : 'not out'}) in ${innLabel}, as of Seq #${asOfSeq}.`,
+              answer: `${batter.name} ${verb} ${batter.runs} runs off ${batter.balls} balls (${batter.fours} fours, ${batter.sixes} sixes, ${batter.out ? batter.dismissalText ?? 'out' : 'not out'}) in ${scopeText}, as of Seq #${asOfSeq}.`,
               scope,
               citations: citeRes.rows.map((r) => Number(r.seq)),
               grounded: true,
             };
-          }
-          if (curBowler && (curBowler.legalBalls > 0 || curBowler.runs > 0)) {
+          };
+
+          const formatBowlerStat = async (
+            bowler: NonNullable<typeof curBowler>,
+            inningsNo: number,
+            scopeText: string,
+            pastTense: boolean,
+          ) => {
             const citeRes = await client.query<{ seq: number }>(
               `SELECT seq FROM balls
                WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND bowler = $5
                ORDER BY wicket DESC, seq DESC LIMIT 4`,
-              [matchId, cycle, innings, asOfSeq, curBowler.name],
+              [matchId, cycle, inningsNo, asOfSeq, bowler.name],
             );
+            const verb = pastTense ? 'took' : 'has';
             return {
-              answer: `${curBowler.name} has ${curBowler.wickets} wicket${curBowler.wickets === 1 ? '' : 's'} for ${curBowler.runs} runs in ${formatOvers(curBowler.legalBalls)} overs in ${innLabel}, as of Seq #${asOfSeq}.`,
+              answer: `${bowler.name} ${verb} ${bowler.wickets} wicket${bowler.wickets === 1 ? '' : 's'} for ${bowler.runs} runs in ${formatOvers(bowler.legalBalls)} overs in ${scopeText}, as of Seq #${asOfSeq}.`,
               scope,
               citations: citeRes.rows.map((r) => Number(r.seq)),
               grounded: true,
             };
+          };
+
+          if (classification.intent === 'bowler_stats') {
+            if (curBowler && (curBowler.legalBalls > 0 || curBowler.runs > 0)) {
+              return formatBowlerStat(curBowler, innings, innLabel, false);
+            }
+            if (prevBowler && (prevBowler.legalBalls > 0 || prevBowler.runs > 0)) {
+              return formatBowlerStat(prevBowler, 1, `Cycle #${cycle}, Innings 1 (previous innings)`, true);
+            }
+          }
+
+          if (curBatter && curBatter.balls > 0) {
+            return formatBatterStat(curBatter, innings, innLabel, false);
+          }
+          if (curBowler && (curBowler.legalBalls > 0 || curBowler.runs > 0)) {
+            return formatBowlerStat(curBowler, innings, innLabel, false);
           }
           if (prevBatter && prevBatter.balls > 0) {
-            const citeRes = await client.query<{ seq: number }>(
-              `SELECT seq FROM balls
-               WHERE match_id = $1 AND cycle = $2 AND innings_no = 1 AND seq <= $3 AND batter = $4
-               ORDER BY seq DESC LIMIT 4`,
-              [matchId, cycle, asOfSeq, prevBatter.name],
-            );
-            return {
-              answer: `${prevBatter.name} scored ${prevBatter.runs} runs off ${prevBatter.balls} balls (${prevBatter.fours} fours, ${prevBatter.sixes} sixes, ${prevBatter.out ? prevBatter.dismissalText ?? 'out' : 'not out'}) in Cycle #${cycle}, Innings 1 (previous innings), as of Seq #${asOfSeq}.`,
-              scope,
-              citations: citeRes.rows.map((r) => Number(r.seq)),
-              grounded: true,
-            };
+            return formatBatterStat(prevBatter, 1, `Cycle #${cycle}, Innings 1 (previous innings)`, true);
           }
           if (prevBowler && (prevBowler.legalBalls > 0 || prevBowler.runs > 0)) {
-            const citeRes = await client.query<{ seq: number }>(
-              `SELECT seq FROM balls
-               WHERE match_id = $1 AND cycle = $2 AND innings_no = 1 AND seq <= $3 AND bowler = $4
-               ORDER BY wicket DESC, seq DESC LIMIT 4`,
-              [matchId, cycle, asOfSeq, prevBowler.name],
-            );
-            return {
-              answer: `${prevBowler.name} took ${prevBowler.wickets} wicket${prevBowler.wickets === 1 ? '' : 's'} for ${prevBowler.runs} runs in ${formatOvers(prevBowler.legalBalls)} overs in Cycle #${cycle}, Innings 1 (previous innings), as of Seq #${asOfSeq}.`,
-              scope,
-              citations: citeRes.rows.map((r) => Number(r.seq)),
-              grounded: true,
-            };
+            return formatBowlerStat(prevBowler, 1, `Cycle #${cycle}, Innings 1 (previous innings)`, true);
           }
           return {
-            answer: `${targetName ?? 'That player'} has not batted or bowled yet in Cycle #${cycle} (as of Seq #${asOfSeq}).`,
+            answer: `${matchedRosterName} has not batted or bowled yet in Cycle #${cycle} (as of Seq #${asOfSeq}).`,
             scope,
             citations: [],
             grounded: true,
+          };
+        }
+
+        case 'unknown_player': {
+          const requested = classification.targetName?.trim();
+          return {
+            answer: `${requested ? `Player "${requested}"` : 'The requested player'} does not exist in the stored match roster for ${innLabel} (as of Seq #${asOfSeq}). Only active match squad players have recorded statistics.`,
+            scope,
+            citations: [],
+            grounded: false,
           };
         }
 

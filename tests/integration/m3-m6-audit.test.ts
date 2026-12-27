@@ -155,13 +155,55 @@ describe.skipIf(!hasDb)('M3 Streaming Pagination & M6 Ask Snapshot Consistency +
     expect(afterDot?.answer).toContain('24 runs off 9 legal balls');
     expect(afterDot?.answer).toContain('highest stand in innings is 24 runs (9 legal balls');
 
-    // Check best_over + wicket followed immediately by partnership question before next delivery
+    // Check best_over + alternative over phrasing + wicket followed immediately by partnership question
     const bestOver = await askService.answerQuestion(
       DEMO_MATCH_ID,
       'Which was the highest-scoring completed over?',
     );
     expect(bestOver?.grounded).toBe(true);
     expect(bestOver?.answer).toContain('Over 1');
+
+    const altBestOver1 = await askService.answerQuestion(
+      DEMO_MATCH_ID,
+      'Which over had the most runs so far?',
+    );
+    expect(altBestOver1?.grounded).toBe(true);
+    expect(altBestOver1?.answer).toContain('Over 1');
+
+    const altBestOver2 = await askService.answerQuestion(
+      DEMO_MATCH_ID,
+      'Which completed over had the most runs in this innings?',
+    );
+    expect(altBestOver2?.grounded).toBe(true);
+    expect(altBestOver2?.answer).toContain('Over 1');
+
+    // Non-roster player queries must explicitly say not in stored match roster (never team totals)
+    const unknownRuns = await askService.answerQuestion(
+      DEMO_MATCH_ID,
+      'How many runs did Virat Kohli score?',
+    );
+    expect(unknownRuns?.grounded).toBe(false);
+    expect(unknownRuns?.citations).toEqual([]);
+    expect(unknownRuns?.answer).toContain('Virat Kohli');
+    expect(unknownRuns?.answer.toLowerCase()).toContain('does not exist in the stored match roster');
+
+    const unknownSixes = await askService.answerQuestion(
+      DEMO_MATCH_ID,
+      'How many sixes did Virat Kohli hit?',
+    );
+    expect(unknownSixes?.grounded).toBe(false);
+    expect(unknownSixes?.citations).toEqual([]);
+    expect(unknownSixes?.answer).toContain('Virat Kohli');
+    expect(unknownSixes?.answer.toLowerCase()).toContain('does not exist in the stored match roster');
+
+    // Valid roster player who batted vs valid roster player who hasn't batted yet
+    const validBatter = await askService.answerQuestion(DEMO_MATCH_ID, 'How many runs did A. Sen score?');
+    expect(validBatter?.grounded).toBe(true);
+    expect(validBatter?.answer).toContain('A. Sen');
+
+    const unbattedRoster = await askService.answerQuestion(DEMO_MATCH_ID, 'How many runs did Y. Thakur score?');
+    expect(unbattedRoster?.grounded).toBe(true);
+    expect(unbattedRoster?.answer).toContain('has not batted or bowled yet');
 
     await simulator.stepOnce({ kind: 'wicket', wicketKind: 'caught' });
     const postWicket = await askService.answerQuestion(
