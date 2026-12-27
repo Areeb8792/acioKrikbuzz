@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { formatOvers, type AskResponse } from '@krikbuzz/contracts';
+import { computeRequiredRate, formatOvers, summarizePartnerships, type AskResponse } from '@krikbuzz/contracts';
 import type { MatchReducerState } from '../cricket/reducer.js';
 import {
   heuristicClassifyAsk,
@@ -100,7 +100,7 @@ export class GroundedAskService {
       ]),
     );
 
-    // 2. Deterministic guardrail check first; LLM only for intent interpretation
+      // 2. Deterministic guardrail check first; LLM only for intent interpretation
     let classification: AskIntentClassification = heuristicClassifyAsk(question, knownPlayers);
     if (
       classification.intent === 'unsupported' &&
@@ -315,15 +315,65 @@ export class GroundedAskService {
           };
         }
 
+        case 'best_over': {
+          const ovRes = await client.query<{
+            over_no: number;
+            total_runs: string;
+            wickets: string;
+          }>(
+            `SELECT over_no,
+                    COALESCE(SUM(runs), 0)::text AS total_runs,
+                    COUNT(*) FILTER (WHERE wicket)::text AS wickets
+             FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4
+             GROUP BY over_no
+             HAVING COUNT(*) FILTER (WHERE legal) = 6
+             ORDER BY COALESCE(SUM(runs), 0) DESC, COUNT(*) FILTER (WHERE wicket) ASC, over_no ASC
+             LIMIT 3`,
+            [matchId, cycle, innings, asOfSeq],
+          );
+          const top = ovRes.rows[0];
+          if (!top) {
+            return {
+              answer: `No over has completed yet in ${innLabel} (as of Seq #${asOfSeq}).`,
+              scope,
+              citations: [],
+              grounded: true,
+            };
+          }
+          const topRuns = Number(top.total_runs);
+          const tiedOvers = ovRes.rows.filter((r) => Number(r.total_runs) === topRuns).map((r) => r.over_no);
+          const citeRes = await client.query<{ seq: number }>(
+            `SELECT seq FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND over_no = ANY($4) AND seq <= $5
+             ORDER BY seq DESC LIMIT 6`,
+            [matchId, cycle, innings, tiedOvers, asOfSeq],
+          );
+          const wkts = Number(top.wickets);
+          const overText =
+            tiedOvers.length > 1
+              ? `Tied highest-scoring completed overs in ${innLabel} are Overs ${tiedOvers.join(' and ')} with ${topRuns} runs each`
+              : `The highest-scoring completed over in ${innLabel} is Over ${top.over_no} with ${topRuns} runs and ${wkts} wicket${wkts === 1 ? '' : 's'}`;
+          return {
+            answer: `${overText}, as of Seq #${asOfSeq}.`,
+            scope,
+            citations: citeRes.rows.map((r) => Number(r.seq)),
+            grounded: true,
+          };
+        }
+
         case 'current_score': {
           const oversStr = formatOvers(inn.legalBalls);
           const crr = inn.legalBalls > 0 ? ((inn.runs * 6) / inn.legalBalls).toFixed(2) : '0.00';
+          const reqRate = computeRequiredRate(inn.target, inn.runs, inn.legalBalls);
+          const remainingRuns = inn.target !== null ? Math.max(0, inn.target - inn.runs) : 0;
+          const remainingBalls = Math.max(0, 120 - inn.legalBalls);
           const chase =
             inn.inningsNo === 2 && inn.target !== null
-              ? ` Target is ${inn.target} (need ${Math.max(0, inn.target - inn.runs)} from ${Math.max(0, 120 - inn.legalBalls)} balls).`
+              ? ` Target is ${inn.target} (need ${remainingRuns} runs from ${remainingBalls} legal balls${reqRate ? `, RRR ${reqRate}` : ''}).`
               : '';
           return {
-            answer: `${inn.battingCode} is ${inn.runs}/${inn.wickets} after ${oversStr} overs in ${innLabel} (CRR ${crr}).${chase} (As of Seq #${asOfSeq}).`,
+            answer: `${inn.battingCode} is ${inn.runs}/${inn.wickets} after ${oversStr} overs (${remainingBalls} legal balls remaining in innings) in ${innLabel} (CRR ${crr}).${chase} (As of Seq #${asOfSeq}).`,
             scope,
             citations: asOfSeq > 0 ? [asOfSeq] : [],
             grounded: true,
@@ -335,13 +385,24 @@ export class GroundedAskService {
           const parts: string[] = [];
           if (state.innings1Summary) {
             const s1 = state.innings1Summary;
+            const crr1 = s1.legalBalls > 0 ? ((s1.runs * 6) / s1.legalBalls).toFixed(2) : '0.00';
             parts.push(
-              `Innings 1 (previous innings): ${s1.battingCode} scored ${s1.runs}/${s1.wickets} (${s1.overs} ov)`,
+              `Innings 1 (previous innings): ${s1.battingCode} scored ${s1.runs}/${s1.wickets} (${s1.overs} ov, CRR ${crr1})`,
             );
           }
+          const crrCur = inn.legalBalls > 0 ? ((inn.runs * 6) / inn.legalBalls).toFixed(2) : '0.00';
+          const reqCur = computeRequiredRate(inn.target, inn.runs, inn.legalBalls);
           parts.push(
-            `Innings ${innings} (current innings): ${inn.battingCode} ${inn.runs}/${inn.wickets} (${oversStr} ov${inn.target !== null ? `, target ${inn.target}` : ''})`,
+            `Innings ${innings} (current innings): ${inn.battingCode} ${inn.runs}/${inn.wickets} (${oversStr} ov, CRR ${crrCur}${inn.target !== null ? `, target ${inn.target}${reqCur ? `, RRR ${reqCur}` : ''}` : ''})`,
           );
+          if (state.innings1Summary) {
+            const diff = inn.runs - state.innings1Summary.runs;
+            parts.push(
+              diff >= 0
+                ? `${inn.battingCode} leads Innings 1 total by ${diff} runs`
+                : `${inn.battingCode} trails Innings 1 total by ${Math.abs(diff)} runs`,
+            );
+          }
           if (state.lastResult) parts.push(`Latest result: ${state.lastResult}`);
           return {
             answer: `Full current match Cycle #${cycle} summary (as of Seq #${asOfSeq}): ${parts.join('; ')}.`,
@@ -378,9 +439,33 @@ export class GroundedAskService {
              WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4`,
             [matchId, cycle, innings, asOfSeq],
           );
+          const topSixRes = await client.query<{ batter: string; sixes: string }>(
+            `SELECT batter, COUNT(*) FILTER (WHERE bat_runs = 6)::text AS sixes
+             FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND bat_runs = 6
+             GROUP BY batter
+             ORDER BY COUNT(*) DESC, batter ASC
+             LIMIT 1`,
+            [matchId, cycle, innings, asOfSeq],
+          );
+          const topFourRes = await client.query<{ batter: string; fours: string }>(
+            `SELECT batter, COUNT(*) FILTER (WHERE bat_runs = 4)::text AS fours
+             FROM balls
+             WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND bat_runs = 4
+             GROUP BY batter
+             ORDER BY COUNT(*) DESC, batter ASC
+             LIMIT 1`,
+            [matchId, cycle, innings, asOfSeq],
+          );
           const fours = Number(bRes.rows[0]?.fours ?? 0);
           const sixes = Number(bRes.rows[0]?.sixes ?? 0);
           const boundaryRuns = fours * 4 + sixes * 6;
+          const sixLeader = topSixRes.rows[0]
+            ? ` Most sixes: ${topSixRes.rows[0].batter} (${topSixRes.rows[0].sixes}).`
+            : '';
+          const fourLeader = topFourRes.rows[0]
+            ? ` Most fours: ${topFourRes.rows[0].batter} (${topFourRes.rows[0].fours}).`
+            : '';
           const citeRes = await client.query<{ seq: number }>(
             `SELECT seq FROM balls
              WHERE match_id = $1 AND cycle = $2 AND innings_no = $3 AND seq <= $4 AND bat_runs IN (4, 6)
@@ -388,7 +473,7 @@ export class GroundedAskService {
             [matchId, cycle, innings, asOfSeq],
           );
           return {
-            answer: `Boundaries in ${innLabel}: ${fours} fours and ${sixes} sixes (${boundaryRuns} boundary runs total), as of Seq #${asOfSeq}.`,
+            answer: `Boundaries in ${innLabel}: ${fours} fours and ${sixes} sixes (${boundaryRuns} boundary runs total).${sixLeader}${fourLeader} (As of Seq #${asOfSeq}).`,
             scope,
             citations: citeRes.rows.map((r) => Number(r.seq)),
             grounded: true,
@@ -412,35 +497,44 @@ export class GroundedAskService {
             };
           }
 
-          let curRuns = 0;
-          let curLegal = 0;
-          let bestRuns = 0;
-          let bestLegal = 0;
-          let curSeqs: number[] = [];
-          let lastPair = '';
+          const striker = inn.batters[inn.strikerIndex];
+          const nonStriker = inn.batters[inn.nonStrikerIndex];
+          const activePair: [string, string] | null =
+            striker && nonStriker ? [striker.name, nonStriker.name] : null;
+          const inningsCompleted =
+            state.status !== 'live' || inn.wickets >= 10 || inn.legalBalls >= 120;
 
-          for (const b of seqBalls.rows) {
-            curRuns += Number(b.runs);
-            if (b.legal) curLegal += 1;
-            curSeqs.push(Number(b.seq));
-            lastPair = `${b.batter} & ${b.non_striker}`;
-            if (curRuns > bestRuns) {
-              bestRuns = curRuns;
-              bestLegal = curLegal;
-            }
-            if (b.wicket) {
-              curRuns = 0;
-              curLegal = 0;
-              curSeqs = [];
-            }
-          }
+          const summary = summarizePartnerships(
+            seqBalls.rows.map((b) => ({
+              seq: Number(b.seq),
+              runs: Number(b.runs),
+              legal: Boolean(b.legal),
+              batter: b.batter,
+              nonStriker: b.non_striker,
+              wicket: Boolean(b.wicket),
+            })),
+            { activePair, inningsCompleted },
+          );
 
-          const citeSeqs =
-            curSeqs.length > 0 ? curSeqs.slice(-4) : [Number(seqBalls.rows[seqBalls.rows.length - 1]!.seq)];
+          const cur = summary.current!;
+          const best = summary.highest!;
+          const pairLabel = cur.batters ? `${cur.batters[0]} & ${cur.batters[1]}` : 'active batters';
+          const tieNote =
+            summary.tiedHighestCount > 1
+              ? `; tied across ${summary.tiedHighestCount} stands at ${best.runs} runs`
+              : '';
+          const citeSet = new Set<number>([
+            ...(cur.seqs.length > 0
+              ? cur.seqs.slice(-3)
+              : [Number(seqBalls.rows[seqBalls.rows.length - 1]!.seq)]),
+            ...best.seqs.slice(-2),
+          ]);
+          const leadLabel = cur.completed ? 'Last completed stand' : 'Current stand';
+
           return {
-            answer: `Current stand (${lastPair}) in ${innLabel}: ${curRuns} runs off ${curLegal} legal balls; highest stand in innings is ${bestRuns} runs (${bestLegal} balls), as of Seq #${asOfSeq}.`,
+            answer: `${leadLabel} (${pairLabel}) in ${innLabel}: ${cur.runs} runs off ${cur.legalBalls} legal balls; highest stand in innings is ${best.runs} runs (${best.legalBalls} legal balls${tieNote}), as of Seq #${asOfSeq}.`,
             scope,
-            citations: citeSeqs,
+            citations: Array.from(citeSet),
             grounded: true,
           };
         }

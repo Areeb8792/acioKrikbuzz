@@ -1125,7 +1125,7 @@
   }
 
   .app-shell {
-    padding: 10px 12px calc(72px + env(safe-area-inset-bottom));
+    padding: 10px 12px calc(92px + env(safe-area-inset-bottom));
   }
 
   .sticky-score {

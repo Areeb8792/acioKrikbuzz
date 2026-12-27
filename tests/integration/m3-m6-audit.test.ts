@@ -143,6 +143,34 @@ describe.skipIf(!hasDb)('M3 Streaming Pagination & M6 Ask Snapshot Consistency +
     );
     expect(partnership?.grounded).toBe(true);
     expect(partnership?.answer).toContain('24 runs off 8 legal balls');
+    expect(partnership?.answer).toContain('highest stand in innings is 24 runs (8 legal balls');
+
+    // Follow with dot ball (seq 9) -> both current and highest MUST move to 24 runs / 9 legal balls (no stale 8!)
+    await simulator.stepOnce({ kind: 'run', batRuns: 0 });
+    const afterDot = await askService.answerQuestion(
+      DEMO_MATCH_ID,
+      'What is the highest partnership?',
+    );
+    expect(afterDot?.grounded).toBe(true);
+    expect(afterDot?.answer).toContain('24 runs off 9 legal balls');
+    expect(afterDot?.answer).toContain('highest stand in innings is 24 runs (9 legal balls');
+
+    // Check best_over + wicket followed immediately by partnership question before next delivery
+    const bestOver = await askService.answerQuestion(
+      DEMO_MATCH_ID,
+      'Which was the highest-scoring completed over?',
+    );
+    expect(bestOver?.grounded).toBe(true);
+    expect(bestOver?.answer).toContain('Over 1');
+
+    await simulator.stepOnce({ kind: 'wicket', wicketKind: 'caught' });
+    const postWicket = await askService.answerQuestion(
+      DEMO_MATCH_ID,
+      'What is the current partnership?',
+    );
+    expect(postWicket?.grounded).toBe(true);
+    expect(postWicket?.answer).toContain('0 runs off 0 legal balls');
+    expect(postWicket?.answer).toContain('highest stand in innings is 24 runs (10 legal balls');
   });
 
   it('moves commentary jobs that fail semantic validation repeatedly to dead without faking AI', async () => {

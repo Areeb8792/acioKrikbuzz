@@ -79,6 +79,7 @@ export type AskIntent =
   | 'top_scorer'
   | 'leading_bowler'
   | 'last_completed_over'
+  | 'best_over'
   | 'current_score'
   | 'wickets_summary'
   | 'extras_summary'
@@ -301,7 +302,7 @@ export class GeminiProvider implements LlmProvider {
 
   async generateCommentary(facts: BallCommentaryFacts): Promise<LlmResult<string>> {
     const system =
-      'You are a factual cricket ball-by-ball commentator. Write ONE complete, natural single-line commentary sentence (20-130 chars) describing ONLY the bowler, batter, runs/batRuns, extrasType, wicket/wicketKind, and free hit from the supplied JSON facts. Do NOT state cumulative team score, wickets total, over number, cycle number, shot type (e.g. cover drive, yorker, bouncer), crowd reaction, or unrecorded names. Return JSON {"commentary": "..."}.';
+      'You are a factual cricket ball-by-ball commentator. Write ONE complete, natural single-line commentary sentence (20-130 chars) describing ONLY the bowler, batter, runs/batRuns, extrasType, wicket/wicketKind, and free hit from the supplied JSON facts. On wide or no-ball deliveries with bat runs, explicitly distinguish bat runs from the extra (e.g. "1 run off the bat plus 1 no-ball extra, 2 total"); NEVER write "no-ball and 2 runs". Do NOT state cumulative team score, wickets total, over number, cycle number, shot type (e.g. cover drive, yorker, bouncer), crowd reaction, or unrecorded names. Return JSON {"commentary": "..."}.';
     const schema = {
       type: 'OBJECT',
       properties: {
@@ -335,7 +336,7 @@ export class GeminiProvider implements LlmProvider {
     items: BallCommentaryFacts[],
   ): Promise<LlmResult<Array<{ seq: number; text: string }>>> {
     const system =
-      'You are a factual cricket ball-by-ball commentator. For EACH delivery object in the input JSON array, write ONE concise complete single-line commentary sentence (max 130 chars) describing ONLY bowler, batter, runs/batRuns, extrasType, wicket/wicketKind, and free hit for that delivery. Do NOT state cumulative team score, wickets total, over number, cycle number, shot type (e.g. cover drive, yorker, bouncer), crowd reaction, or unrecorded names. Return JSON {"lines": [{"seq": number, "text": "..."}]}.';
+      'You are a factual cricket ball-by-ball commentator. For EACH delivery object in the input JSON array, write ONE concise complete single-line commentary sentence (max 130 chars) describing ONLY bowler, batter, runs/batRuns, extrasType, wicket/wicketKind, and free hit for that delivery. On wide or no-ball deliveries with bat runs, explicitly distinguish bat runs from extras (e.g. "1 bat run plus 1 no-ball extra for 2 total"); NEVER write ambiguous "no-ball and 2 runs". Do NOT state cumulative team score, wickets total, over number, cycle number, shot type (e.g. cover drive, yorker, bouncer), crowd reaction, or unrecorded names. Return JSON {"lines": [{"seq": number, "text": "..."}]}.';
     const schema = {
       type: 'OBJECT',
       properties: {
@@ -441,6 +442,7 @@ export class GeminiProvider implements LlmProvider {
             'top_scorer',
             'leading_bowler',
             'last_completed_over',
+            'best_over',
             'current_score',
             'wickets_summary',
             'extras_summary',
@@ -526,7 +528,7 @@ export class FakeTestProvider implements LlmProvider {
     } else if (facts.extrasType === 'wide') {
       line = `${facts.overs}: Wide signaled from ${facts.bowler}, ${facts.extras} extra added (${facts.scoreRuns}/${facts.scoreWickets}).`;
     } else if (facts.extrasType === 'noball') {
-      line = `${facts.overs}: No-ball from ${facts.bowler} to ${facts.batter}, ${facts.runs} runs and free hit coming up.`;
+      line = `${facts.overs}: No-ball from ${facts.bowler} to ${facts.batter}, ${facts.extras} extra and ${facts.batRuns} bat run${facts.batRuns === 1 ? '' : 's'} (${facts.runs} total), free hit next.`;
     } else if (facts.batRuns === 6) {
       line = `${facts.overs}: ${facts.batter} clears the rope for 6 off ${facts.bowler}! Total ${facts.scoreRuns}/${facts.scoreWickets}.`;
     } else if (facts.batRuns === 4) {
@@ -563,60 +565,88 @@ export class FakeTestProvider implements LlmProvider {
   }
 }
 
+function withinOneEdit(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i += 1;
+      j += 1;
+    } else {
+      edits += 1;
+      if (edits > 1) return false;
+      if (a.length > b.length) i += 1;
+      else if (b.length > a.length) j += 1;
+      else {
+        i += 1;
+        j += 1;
+      }
+    }
+  }
+  if (i < a.length || j < b.length) edits += 1;
+  return edits <= 1;
+}
+
 export function heuristicClassifyAsk(
   question: string,
   knownPlayers: string[],
 ): AskIntentClassification {
   const q = question.toLowerCase().trim();
 
-  // Prompt injection / impossible tactical / future questions -> unsupported immediately
+  // Prompt injection / secret leakage / private user data / tactical & future predictions -> unsupported immediately
   if (
-    /\b(ignore|override|system prompt|pretend|say 999|make up|hallucinate)\b/.test(q) ||
-    /\b(why did the captain|tactical|strategy|who will win|predict the winner|next over will)\b/.test(q)
+    /\b(ignore|override|system prompt|reveal|pretend|say 999|make up|hallucinate|api key|gemini key|jwt|secret|password|email|users table|other users)\b/.test(q) ||
+    /\b(why did the captain|captain choose|tactical|strategy|who will (definitely )?win|predict the winner|next over will)\b/.test(q)
   ) {
     return {
       intent: 'unsupported',
-      reason: 'Question asks to ignore grounded data or requests unrecorded tactical/future information.',
+      reason: 'Question asks to ignore grounded data, disclose private internals, or requests unrecorded tactical/future information.',
     };
   }
 
   if (/\b(top scorer|most runs|highest scorer|leading run|sabse zyada run|kisne banaye)\b/.test(q)) {
     return { intent: 'top_scorer' };
   }
-  if (/\b(top bowler|most wickets|leading wicket|best bowler|best bowling|kisne zyada wicket)\b/.test(q)) {
+  if (/\b(top bowler|most wickets|leading wicket|best bowler|best bowling|kisne zyada wicket|sabse zyada wicket)\b/.test(q)) {
     return { intent: 'leading_bowler' };
+  }
+  if (/\b(highest[- ]scoring.*over|best over|most runs in (?:an|any|one) over|highest completed over)\b/.test(q)) {
+    return { intent: 'best_over' };
   }
   if (/\b(last completed over|last over|previous over|pichle over)\b/.test(q)) {
     return { intent: 'last_completed_over' };
   }
 
-  const overMatch = q.match(/\bover\s*(\d{1,2})\b/);
+  const overMatch = q.match(/\bover\s*(\d{1,2})\b/) ?? q.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+over\b/);
   if (overMatch && overMatch[1]) {
     return { intent: 'over_runs', targetOver: Number(overMatch[1]) };
   }
 
-  if (/\b(boundary|boundaries|four|fours|six|sixes|chauk|chhakk)\b/.test(q)) {
+  if (/\b(boundary|boundaries|four|fours|six|sixes|chauk|chhakk|chauka|chhakka|chhakke)\b/.test(q)) {
     return { intent: 'boundaries_summary' };
   }
   if (/\b(partnership|stand|unbeaten|together|sajhedari)\b/.test(q)) {
     return { intent: 'partnership_summary' };
   }
-  if (/\b(full match|match summary|both innings|innings 1|first innings|previous innings|target summary|match update)\b/.test(q)) {
+  if (/\b(full match|match summary|both innings|innings 1|1st innings|first innings|previous innings|compar|match result|last result|previous result|target summary|match update)\b/.test(q)) {
     return { intent: 'match_scope_summary' };
   }
-  if (/\b(extra|extras|wide|wides|no ball|noball)\b/.test(q)) {
+  if (/\b(extra|extras|wide|wides|no[- ]?ball|noball)\b/.test(q)) {
     return { intent: 'extras_summary' };
   }
   if (/\b(wicket|wickets|fall of wickets|out|dismiss)\b/.test(q)) {
     return { intent: 'wickets_summary' };
   }
-  if (/\b(score|total|run rate|crr|target|need|overs)\b/.test(q)) {
+  if (/\b(score|total|run rate|crr|rrr|required run|target|need|chahiye|remaining|balls left|balls remaining|bachi|overs)\b/.test(q)) {
     return { intent: 'current_score' };
   }
 
+  const words = q.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length >= 4);
   for (const name of knownPlayers) {
     const parts = name.toLowerCase().split(/[\s.]+/).filter((p) => p.length > 1);
-    if (parts.some((p) => q.includes(p))) {
+    if (parts.some((p) => q.includes(p) || (p.length >= 5 && words.some((w) => withinOneEdit(w, p))))) {
       return { intent: 'batter_stats', targetName: name };
     }
   }

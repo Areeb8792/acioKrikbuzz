@@ -1,4 +1,4 @@
-import { formatOvers, type BallEvent } from '@krikbuzz/contracts';
+import { formatOvers, summarizePartnerships, type BallEvent } from '@krikbuzz/contracts';
 import type { MatchReducerState } from '../transport/types.js';
 
 interface LivePlayersPanelProps {
@@ -16,17 +16,24 @@ export function LivePlayersPanel({ scoreboard, balls = [], onOpenScorecard }: Li
   const currentInningsBalls = balls.filter(
     (b) => b.cycle === scoreboard.cycle && b.innings === scoreboard.innings,
   );
-  let lastWicketIdx = -1;
-  for (let i = currentInningsBalls.length - 1; i >= 0; i -= 1) {
-    if (currentInningsBalls[i]!.wicket) {
-      lastWicketIdx = i;
-      break;
-    }
-  }
-  const standBalls = currentInningsBalls.slice(lastWicketIdx + 1);
-  const standRuns = standBalls.reduce((acc, b) => acc + b.runs, 0);
-  const standLegal = standBalls.filter((b) => b.extrasType !== 'wide' && b.extrasType !== 'noball').length;
-  const standPartial = inn.wickets > 0 && lastWicketIdx === -1 && currentInningsBalls.length > 0;
+  const hasSeenAnyWicket = currentInningsBalls.some((b) => b.wicket);
+  const standSummary = summarizePartnerships(
+    currentInningsBalls.map((b) => ({
+      seq: b.seq,
+      runs: b.runs,
+      legal: b.legal,
+      batter: b.batter,
+      nonStriker: b.nonStriker,
+      wicket: b.wicket,
+    })),
+    {
+      activePair: striker && nonStriker ? [striker.name, nonStriker.name] : null,
+      inningsCompleted: scoreboard.status !== 'live' || inn.wickets >= 10 || inn.legalBalls >= 120,
+    },
+  );
+  const standRuns = standSummary.current?.runs ?? 0;
+  const standLegal = standSummary.current?.legalBalls ?? 0;
+  const standPartial = inn.wickets > 0 && !hasSeenAnyWicket && currentInningsBalls.length > 0;
 
   const currentBowler = inn.bowlers[inn.bowlerIndex];
   const recentBowlers = inn.bowlers
@@ -39,7 +46,7 @@ export function LivePlayersPanel({ scoreboard, balls = [], onOpenScorecard }: Li
         <div className="panel-header">
           <div>
             <h2 className="panel-title">Batters</h2>
-            {standBalls.length > 0 && (
+            {currentInningsBalls.length > 0 && standSummary.current && (
               <div className="tabular" style={{ fontSize: '0.76rem', color: 'var(--secondary)', marginTop: 2 }}>
                 Partnership: <strong style={{ color: 'var(--amber)' }}>{standPartial ? `${standRuns}+` : standRuns}</strong> ({standLegal}b)
               </div>

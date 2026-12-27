@@ -313,12 +313,22 @@ export function useMatchStore(matchId = 'demo') {
       return;
     }
 
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+
     if (wsRef.current) {
       try {
+        wsRef.current.onopen = null;
+        wsRef.current.onmessage = null;
+        wsRef.current.onerror = null;
+        wsRef.current.onclose = null;
         wsRef.current.close();
       } catch {
         // ignore
       }
+      wsRef.current = null;
     }
 
     const since = lastAppliedSeqRef.current;
@@ -329,8 +339,13 @@ export function useMatchStore(matchId = 'demo') {
 
     ws.onopen = () => {
       if (!mountedRef.current) return;
+      const reconnecting = hadConnectedOnceRef.current || interruptedRef.current;
       reconnectAttemptRef.current = 0;
       hadConnectedOnceRef.current = true;
+      if (reconnecting) {
+        // Recover missed chat, leaderboard, and innings summaries unconditionally on WS reconnect
+        void refreshLeaderboardAndPicks(Boolean(getStoredToken()));
+      }
       if (!interruptedRef.current) {
         setConnectionStatus('live');
       } else {
@@ -347,7 +362,6 @@ export function useMatchStore(matchId = 'demo') {
             recoveredBurstRef.current = [];
             interruptedRef.current = false;
             setConnectionStatus('live');
-            void refreshLeaderboardAndPicks(Boolean(getStoredToken()));
           }
         }, 450);
       }
@@ -435,7 +449,7 @@ export function useMatchStore(matchId = 'demo') {
     ws.onerror = () => {
       // onclose handles reconnect backoff
     };
-  }, [handleIncomingBall, matchId, syncFromSnapshot]);
+  }, [handleIncomingBall, matchId, refreshLeaderboardAndPicks, syncFromSnapshot]);
 
   useEffect(() => {
     mountedRef.current = true;

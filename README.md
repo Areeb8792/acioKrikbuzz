@@ -5,10 +5,10 @@ A real-time T20 cricket match centre built with an industrial skeuomorphic Match
 ## Project Status
 
 - **Live Production URL:** [https://krikbuzz-acio.indiasouthcentral.cloudapp.azure.com](https://krikbuzz-acio.indiasouthcentral.cloudapp.azure.com) (Azure `vm-algions-staging`, `Standard_B1ms`, India South Central, Caddy 2 Let's Encrypt HTTPS/WSS, container-local persistent PostgreSQL 17, prebuilt GHCR image [`ghcr.io/areeb8792/aciokrikbuzz/app:latest`](https://github.com/Areeb8792/acioKrikbuzz/pkgs/container/aciokrikbuzz%2Fapp)).
-- **Local, Test & CI Verification:** Passing across Phases 0–11 (unit, contract, PostgreSQL integration on Neon `test` branch, external 50-client WSS load proof on the live Azure origin, Chromium desktop + Firefox mobile Playwright E2E incl. live signup focus stability, Watch Live broadcast player, real-world CricketData adaptive adapter, Web Push VAPID, G1 Redis cluster benchmark, live Gemini 3.5/3.8 smoke & quota-isolated fallback, GitHub Actions CI + GHCR publish).
+- **Local, Test & CI Verification:** Passing across Phases 0–12 (unit, contract, PostgreSQL integration on Neon `test` branch, external 50-client WSS load proof on the live Azure origin, Chromium desktop + Firefox mobile + isolated two-context Playwright E2E, Watch Live broadcast player, real-world CricketData adaptive adapter, Web Push VAPID, G1 Redis cluster benchmark, live Gemini 3.5/3.8 + Gemma fallback, GitHub Actions CI + GHCR publish).
 - **Development & Test Databases:** Neon PostgreSQL 17 (`main` `krikbuzz_dev` & isolated `test` `br-flat-union-bsjizubh`) unchanged; production uses container-local PostgreSQL 17 (`krikbuzz-postgres` inside Docker bridge network, zero public DB exposure) with automated daily `pg_dump` backups.
 - **Public Repository:** [github.com/Areeb8792/acioKrikbuzz](https://github.com/Areeb8792/acioKrikbuzz).
-- Detailed checklist, production screenshots ([docs/evidence/](docs/evidence/)), and timestamped evidence: [docs/STATUS.md](docs/STATUS.md).
+- Detailed architecture, data model, operations runbook & interview walkthrough guide: [ARCHITECTURE.md](ARCHITECTURE.md) | Verification evidence & screenshots ([docs/evidence/](docs/evidence/)): [docs/STATUS.md](docs/STATUS.md).
 
 ## Feature Matrix
 

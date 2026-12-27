@@ -28,6 +28,9 @@ export function ChatPanel({
   const [cooldownSec, setCooldownSec] = useState(0);
   const [retryNonce, setRetryNonce] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const [unreadWhileScrolled, setUnreadWhileScrolled] = useState(0);
+  const prevLenRef = useRef(messages.length);
 
   useEffect(() => {
     if (cooldownSec <= 0) return;
@@ -37,10 +40,26 @@ export function ChatPanel({
 
   useEffect(() => {
     const el = listRef.current;
-    if (el) {
+    const delta = Math.max(0, messages.length - prevLenRef.current);
+    prevLenRef.current = messages.length;
+    if (!el) return;
+    const last = messages[messages.length - 1];
+    const isOwnNewest = Boolean(user && last && last.userId === user.id);
+    if (stickToBottomRef.current || isOwnNewest) {
       el.scrollTop = el.scrollHeight;
+      setUnreadWhileScrolled(0);
+    } else if (delta > 0) {
+      setUnreadWhileScrolled((c) => c + delta);
     }
-  }, [messages.length]);
+  }, [messages, user]);
+
+  const handleListScroll = () => {
+    const el = listRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+    stickToBottomRef.current = atBottom;
+    if (atBottom) setUnreadWhileScrolled(0);
+  };
 
   const sendWithNonce = async (nonce: string) => {
     const trimmed = draft.trim();
@@ -96,6 +115,7 @@ export function ChatPanel({
         style={{ maxHeight: 340, marginBottom: 12 }}
         aria-live="polite"
         aria-label="Chat messages"
+        onScroll={handleListScroll}
       >
         {messages.length === 0 ? (
           <div style={{ padding: '24px 8px', textAlign: 'center', color: 'var(--muted)' }}>
@@ -130,6 +150,23 @@ export function ChatPanel({
           ))
         )}
       </div>
+
+      {unreadWhileScrolled > 0 && (
+        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 8 }}>
+          <button
+            type="button"
+            className="btn-tactile btn-compact"
+            onClick={() => {
+              const el = listRef.current;
+              if (el) el.scrollTop = el.scrollHeight;
+              stickToBottomRef.current = true;
+              setUnreadWhileScrolled(0);
+            }}
+          >
+            Jump to latest ({unreadWhileScrolled} new) ↓
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="banner banner--error" role="alert">

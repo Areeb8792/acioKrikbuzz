@@ -157,11 +157,26 @@ export function App() {
   }, [balls, soundEnabled]);
 
   useEffect(() => {
+    let blurTimer: number | null = null;
     const onFocusIn = (e: FocusEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') setKeyboardOpen(true);
+      if (blurTimer !== null) {
+        window.clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+      const target = e.target as HTMLElement | null;
+      if (!target || target.closest('[role="dialog"]')) return;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') setKeyboardOpen(true);
     };
-    const onFocusOut = () => setKeyboardOpen(false);
+    const onFocusOut = () => {
+      if (blurTimer !== null) window.clearTimeout(blurTimer);
+      // Delay restoring mobile bottom nav so tapping Send/Submit never lands on a newly shown nav bar mid-click
+      blurTimer = window.setTimeout(() => {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+          setKeyboardOpen(false);
+        }
+      }, 200);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
@@ -174,6 +189,7 @@ export function App() {
     window.addEventListener('focusout', onFocusOut);
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      if (blurTimer !== null) window.clearTimeout(blurTimer);
       window.removeEventListener('focusin', onFocusIn);
       window.removeEventListener('focusout', onFocusOut);
       window.removeEventListener('keydown', onKeyDown);

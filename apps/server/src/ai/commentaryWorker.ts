@@ -122,6 +122,15 @@ export function validateCommentaryLine(text: string, facts: BallCommentaryFacts)
   if (facts.extrasType !== 'noball' && /\b(no-ball|no ball|noball)\b/i.test(clean)) return false;
   if (facts.extrasType === 'wide' && !/\bwide\b/i.test(clean)) return false;
   if (facts.extrasType === 'noball' && !/\b(no-ball|no ball|noball)\b/i.test(clean)) return false;
+  if (
+    facts.extrasType === 'noball' &&
+    facts.batRuns > 0 &&
+    facts.batRuns !== facts.runs &&
+    !/\b(extra|extras|off the bat|bat runs?|total|plus|including)\b/i.test(clean) &&
+    new RegExp(`\\b(?:no-ball|no ball|noball)\\b[^.]*\\b${facts.runs}\\s*runs?\\b`, 'i').test(clean)
+  ) {
+    return false;
+  }
   if (!facts.isFreeHit && facts.extrasType !== 'noball' && /\bfree hit\b/i.test(clean)) {
     return false;
   }
