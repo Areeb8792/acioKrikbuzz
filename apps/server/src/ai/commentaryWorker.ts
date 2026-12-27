@@ -309,12 +309,27 @@ export class CommentaryWorker {
              lease_until = now() + interval '20 seconds',
              updated_at = now()
          WHERE id IN (
-           SELECT id FROM ai_jobs
-           WHERE task = 'commentary'
-             AND (state = 'pending' OR (state = 'leased' AND lease_until < now()))
-           ORDER BY seq DESC
-           LIMIT 40
-           FOR UPDATE SKIP LOCKED
+           SELECT j.id FROM ai_jobs j
+           WHERE j.task = 'commentary'
+             AND (j.state = 'pending' OR (j.state = 'leased' AND j.lease_until < now()))
+             AND EXISTS (
+               SELECT 1
+               FROM ball_commentary bc
+               JOIN balls b ON b.match_id = bc.match_id AND b.seq = bc.seq
+               WHERE bc.source = 'ai'
+                 AND b.batter = j.payload_json->>'batter'
+                 AND b.bowler = j.payload_json->>'bowler'
+                 AND b.runs = (j.payload_json->>'runs')::int
+                 AND b.bat_runs = (j.payload_json->>'batRuns')::int
+                 AND b.extras = (j.payload_json->>'extras')::int
+                 AND b.extras_type = j.payload_json->>'extrasType'
+                 AND b.wicket = (j.payload_json->>'wicket')::boolean
+                 AND b.wicket_kind IS NOT DISTINCT FROM (j.payload_json->>'wicketKind')
+                 AND b.is_free_hit = (j.payload_json->>'isFreeHit')::boolean
+             )
+           ORDER BY j.seq DESC
+           LIMIT 120
+           FOR UPDATE OF j SKIP LOCKED
          )
          RETURNING id, match_id, seq, payload_json`,
       );
@@ -592,9 +607,12 @@ export class CommentaryWorker {
       (err instanceof ProviderUnavailableError && err.isQuota) ||
       msg.includes('429') ||
       msg.toLowerCase().includes('quota');
+    const isTransientOutage = err instanceof ProviderUnavailableError || isQuota;
     this.metrics.aiErrors += 1;
-    if (isQuota) {
-      this.metrics.quotaBackoffs += 1;
+    if (isTransientOutage) {
+      if (isQuota) {
+        this.metrics.quotaBackoffs += 1;
+      }
       this.consecutive429s += 1;
       const backoffMs = Math.min(300_000, 30_000 * 2 ** (this.consecutive429s - 1));
       this.cooldownUntilMs = Date.now() + backoffMs;

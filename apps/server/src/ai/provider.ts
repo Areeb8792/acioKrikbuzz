@@ -177,6 +177,7 @@ export class GeminiProvider implements LlmProvider {
     const available = allCandidates.filter((m) => (this.modelCooldowns.get(m) ?? 0) <= now);
     const candidatesToTry = available.length > 0 ? available : allCandidates;
 
+    let sawQuota = false;
     let lastErr: Error = new ProviderUnavailableError(
       'AI service is temporarily unavailable. Please try again shortly.',
     );
@@ -233,6 +234,7 @@ export class GeminiProvider implements LlmProvider {
             isTimeout
               ? 'AI service timed out. Please try again shortly.'
               : 'AI service is temporarily unavailable. Please try again shortly.',
+            { isQuota: sawQuota },
           );
           break;
         }
@@ -259,6 +261,7 @@ export class GeminiProvider implements LlmProvider {
         console.warn(`[ai] ${activeModel} returned HTTP ${res.status}`);
 
         if (res.status === 429) {
+          sawQuota = true;
           this.modelCooldowns.set(activeModel, Date.now() + 90_000);
           lastErr = new ProviderUnavailableError(
             'AI service is temporarily busy due to provider quota. Please try again shortly.',
@@ -271,14 +274,14 @@ export class GeminiProvider implements LlmProvider {
           this.modelCooldowns.set(activeModel, Date.now() + 30 * 60_000);
           lastErr = new ProviderUnavailableError(
             'AI model is temporarily unavailable. Please try again shortly.',
-            { upstreamStatus: 404 },
+            { isQuota: sawQuota, upstreamStatus: 404 },
           );
           break;
         }
 
         lastErr = new ProviderUnavailableError(
           'AI service is temporarily unavailable. Please try again shortly.',
-          { upstreamStatus: res.status },
+          { isQuota: sawQuota, upstreamStatus: res.status },
         );
 
         // Retry once quickly on transient 503/502/504, then fall back to secondary model if available
