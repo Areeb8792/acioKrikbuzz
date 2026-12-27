@@ -396,8 +396,43 @@ export function WatchLiveView({
           <div className="skeleton-line" style={{ width: '90%' }} />
         </div>
       ) : !selected ? (
-        <div className="panel" style={{ color: 'var(--secondary)' }}>
-          No curated broadcasts match the selected filter.
+        <div className="panel watch-player-housing">
+          <div className="watch-video-frame">
+            <div className="watch-unavailable-well">
+              <div className="tabular" style={{ fontSize: '0.82rem', color: 'var(--brass-edge)', letterSpacing: '0.08em' }}>
+                ICC Official Match Centre (@ICC)
+              </div>
+              <h3 style={{ margin: '6px 0', color: 'var(--ivory)', fontSize: '1.08rem', textAlign: 'center' }}>
+                No Verified Active Broadcast Available
+              </h3>
+              <p style={{ margin: '0 0 12px', color: 'var(--secondary)', fontSize: '0.84rem', textAlign: 'center', maxWidth: 480 }}>
+                No curated broadcast matches the selected filter or holds a verified active stream right now. Open official ICC streaming directly or inspect All Channels.
+              </p>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <a
+                  href="https://www.icc-cricket.com/ICC-tv"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-tactile btn-brass"
+                  style={{ textDecoration: 'none' }}
+                >
+                  Browse Official ICC Streams
+                </a>
+                {filterMode !== 'all' && (
+                  <button
+                    type="button"
+                    className="btn-tactile"
+                    onClick={() => {
+                      setFilterMode('all');
+                      setTeamFilter('');
+                    }}
+                  >
+                    Show All Channels
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       ) : (
         <div className={`watch-layout ${theatreMode ? 'watch-layout--theatre' : ''}`}>
@@ -458,20 +493,42 @@ export function WatchLiveView({
                       ? `Scheduled Broadcast Starts In ${countdownStr}`
                       : selected.status === 'restricted'
                         ? 'Rights-Managed External Broadcaster Stream'
-                        : 'Embedded Player Unavailable for This Broadcast'}
+                        : selected.status === 'unavailable'
+                          ? 'No Verified Active Broadcast Available'
+                          : selected.status === 'completed'
+                            ? 'Official Highlights & Replay Archive'
+                            : 'Embedded Player Unavailable for This Broadcast'}
                   </h3>
                   <p style={{ margin: '0 0 12px', color: 'var(--secondary)', fontSize: '0.84rem', textAlign: 'center', maxWidth: 480 }}>
-                    To respect official broadcast rights, playback opens directly on the authorized rights holder platform rather than unauthorized proxying.
+                    {selected.status === 'unavailable'
+                      ? 'No verified live broadcast stream is active for this fixture yet. Browse official broadcaster coverage directly on the authorized rights holder platform.'
+                      : 'To respect official broadcast rights, playback opens directly on the authorized rights holder platform rather than unauthorized proxying.'}
                   </p>
-                  <a
-                    href={selected.officialUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-tactile btn-brass"
-                    style={{ textDecoration: 'none' }}
-                  >
-                    Watch on {selected.sourceName} ↗
-                  </a>
+                  {selected.status === 'unavailable' ? (
+                    <a
+                      href={
+                        selected.officialUrl.includes('icc-cricket.com')
+                          ? selected.officialUrl
+                          : 'https://www.icc-cricket.com/ICC-tv'
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-tactile btn-brass"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      Browse Official ICC Streams
+                    </a>
+                  ) : (
+                    <a
+                      href={selected.officialUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-tactile btn-brass"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      Watch on {selected.sourceName} ↗
+                    </a>
+                  )}
                 </div>
               )}
             </div>

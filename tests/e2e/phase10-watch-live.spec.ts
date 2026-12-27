@@ -74,7 +74,7 @@ test.describe('Phase 10 Watch Live UI, Broadcast States, Countdowns & Responsive
           '@ICC',
           NULL,
           NULL,
-          'https://www.icc-cricket.com/tournaments',
+          'https://www.icc-cricket.com/ICC-tv',
           'Scheduled Match Countdown Stream',
           'England vs New Zealand',
           'World Tour',
@@ -192,7 +192,18 @@ test.describe('Phase 10 Watch Live UI, Broadcast States, Countdowns & Responsive
           // Switch to Restricted stream -> verify honest official portal link without broken player
           await page.getByText('Rights-Restricted Broadcaster Entry').click();
           await expect(page.getByText(/Rights-Managed External Broadcaster Stream/i)).toBeVisible();
-          await expect(page.getByRole('link', { name: /Watch on BCCI Official/i })).toBeVisible();
+          const bcciLink = page.getByRole('link', { name: /Watch on BCCI Official/i });
+          await expect(bcciLink).toBeVisible();
+          await expect(bcciLink).toHaveAttribute('target', '_blank');
+          await expect(bcciLink).toHaveAttribute('href', 'https://www.bcci.tv/videos');
+
+          // Switch to Unavailable filter or empty state -> verify honest unavailable state and ICC.tv CTA
+          await page.getByRole('button', { name: 'Highlights & Replays' }).click();
+          await expect(page.getByText(/No Verified Active Broadcast Available/i)).toBeVisible();
+          const iccFallbackLink = page.getByRole('link', { name: 'Browse Official ICC Streams' });
+          await expect(iccFallbackLink).toBeVisible();
+          await expect(iccFallbackLink).toHaveAttribute('target', '_blank');
+          await expect(iccFallbackLink).toHaveAttribute('href', 'https://www.icc-cricket.com/ICC-tv');
 
           // Return to Demo Match Instrument cleanly
           await page.getByRole('button', { name: 'Demo Match Instrument' }).click();

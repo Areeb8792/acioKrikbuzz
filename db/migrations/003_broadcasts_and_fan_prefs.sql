@@ -48,7 +48,7 @@ INSERT INTO match_broadcasts (
     '@ICC',
     NULL,
     NULL,
-    'https://www.icc-cricket.com/tournaments',
+    'https://www.icc-cricket.com/ICC-tv',
     'ICC Official Live Broadcast Portal (Admin-curated stream pending toss)',
     'International Fixture · ICC Portal',
     'ICC Global Events',
