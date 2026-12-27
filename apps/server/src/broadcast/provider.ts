@@ -268,9 +268,20 @@ export class BroadcastService {
       params.push(filters.status);
       conditions.push(`status = $${params.length}`);
     }
-    if (filters.kind && ['live_stream', 'highlights', 'replay'].includes(filters.kind)) {
-      params.push(filters.kind);
-      conditions.push(`kind = $${params.length}`);
+    if (filters.kind) {
+      const validKinds = filters.kind
+        .split(',')
+        .map((k) => k.trim())
+        .filter((k): k is BroadcastContentKind =>
+          ['live_stream', 'highlights', 'replay'].includes(k),
+        );
+      if (validKinds.length === 1) {
+        params.push(validKinds[0]);
+        conditions.push(`kind = $${params.length}`);
+      } else if (validKinds.length > 1) {
+        params.push(validKinds);
+        conditions.push(`kind = ANY($${params.length}::text[])`);
+      }
     }
     if (filters.q && filters.q.trim()) {
       params.push(`%${filters.q.trim()}%`);

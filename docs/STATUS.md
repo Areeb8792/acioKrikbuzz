@@ -6,7 +6,7 @@
 **Production Host:** Azure `vm-algions-staging` (`Standard_B1ms`, `1 vCPU`, `1893 MiB` RAM + `2047 MiB` swap, `indiasouthcentral`) — prebuilt GHCR image (`ghcr.io/areeb8792/aciokrikbuzz/app:latest`), Caddy 2 HTTPS/WSS (`Let's Encrypt`), container-local persistent PostgreSQL 17 (`krikbuzz_pgdata`, port `5432` closed externally)  
 **Dev / Test Databases:** Neon PostgreSQL 17 (`proud-hat-75724343`, `aws-ap-southeast-1`) — `main` (`krikbuzz_dev`), `test` (`br-flat-union-bsjizubh`), and standby `production` branch (`br-bold-fire-bsq32sy5`)  
 **Repository:** https://github.com/Areeb8792/acioKrikbuzz  
-**AI Provider:** Google Gemini (`gemini-3.5-flash-lite` + `gemini-3.1-flash-lite` fallback for commentary/moderation; `gemini-3.8-flash` + `gemini-3.6-flash` fallback for Ask/summaries — live verified)
+**AI Provider:** Google Gemini (`gemini-3.5-flash-lite` + `gemini-3.1-flash-lite` + `gemma-4-26b-a4b-it` for background commentary; priority-isolated interactive fallback `gemini-3-flash-preview` + `gemini-3.8-flash` + `gemini-3.6-flash` + `gemma-4-26b-a4b-it` for Chat moderation & Ask)
 
 ## Requirement Matrix
 
@@ -16,8 +16,8 @@
 | M2 | Live feed, pure reducer, durable sequence, REST replay | Local Pass (Phase 9) | Live Pass | Monotonic `seq`, integer cricket math, multi-cycle rollovers, distinct live vs completed over bars in UI (`OverBrassStrip`) |
 | M3 | Realtime WS + replay-before-live (<1s), 50-client proof | Local Pass (Phase 9) | Live Pass | External `WS50_ORIGIN` on Azure `B1ms`: `3000/3000` deliveries (`0` missing/dup/out-of-order), `publishLatencyMs` `p50: 39ms` / `max: 396ms` (`ge1000ms: 0`), `commitLatencyMs` `max: 408ms`; streaming chunked `/balls?since=` + optional `?limit=` pagination |
 | M4 | Predictions, first-ball lock, scoring (10/3/0), leaderboard | Local Pass (Phase 9) | Live Pass | First-delivery lock (incl. wides), `10/3/0` scoring, race-safe settlement, personal prediction accuracy % & breakdown UI |
-| M5 | Fan chat, 5/10s rate limit (429), AI moderation (422) | Local Pass (Phase 4) | Live Pass | Verified safe cricket idioms (`201`), live Gemini abuse block (`422`), `429` after 5/10s, fail-closed `503` on moderation outage |
-| M6 | AI commentary (non-blocking) & grounded Ask the match | Local Pass (Phase 9) | Live Pass | Semantic fact validator + expanded `fact_hash` (`dead: 0`, `aiErrors: 0` live); `REPEATABLE READ` transaction-isolated Ask bounded by `seq <= asOfSeq`, partnerships, boundaries, innings scope labels & prompt-injection rejection |
+| M5 | Fan chat, 5/10s rate limit (429), AI moderation (422) | Local Pass (Phase 11) | Deploying Phase 11 | Rolling 5/10s limiter (`429`), deterministic + priority-isolated Gemini moderation (`422`), sanitized fail-closed `503` on genuine full outage |
+| M6 | AI commentary (non-blocking) & grounded Ask the match | Local Pass (Phase 11) | Deploying Phase 11 | Semantic validator + 9-field `fact_hash` & indexed SQL fallback cache + `300/day` background cap; `REPEATABLE READ` transaction-isolated Ask bounded by `seq <= asOfSeq` |
 | M7 | UX, mobile/desktop responsiveness, a11y, tests, docs | Local Pass (Phase 9) | Live Pass | `320px–1440px` incl. `768px` tablet zero overflow, Chromium desktop + Firefox mobile zero console/page errors, self-hosted fonts, accessible modal trapping & focus restore |
 | G1 | Two-instance Redis WS scaling | Cluster-Tested | Standby (Single-vCPU Prod) | `RedisClusterBus` (`REDIS_URL`), distributed limiter, PG advisory-lock leader & `ops/docker-compose.cluster.yml` benchmarked live on `B1ms` (`WS50` `3000/3000`, failover `11978->11981`); reverted to single-instance because idle CPU averaged `10–15%` (`> 10%` burst baseline) |
 | G2 | AI innings summary (3 highlights) | Local Pass (Phase 4) | Live Pass | Grounded 3-highlight summaries per innings rendered live |
@@ -25,7 +25,7 @@
 | B2 | Voice Ask (push-to-talk) | Local Mock Pass (Mic OK) | Browser feature-gated | Playwright verified `granted` editable transcript, `not-allowed` denial, & unsupported text fallback; real PipeWire hardware mic verified (`readyState: live`), unbranded Chromium lacks Speech cloud key |
 | B3 | Wicket push notifications | Local Integration Pass | Live VAPID API Active | `WebPushService` VAPID keys persisted in `app_settings`, idempotent `push_dispatch_log`, `404`/`410` endpoint pruning, SW `push` + `notificationclick`; real background OS Push awaiting branded browser opt-in |
 | P1+P2 | Real-world CricketData adapter, Partnerships & Milestones | Local Integration Pass | Standby (Demo Active) | Quota-aware adaptive `ExternalMatchService` (`80/day` budget, PG lock dedup), `MatchesDiscoveryView`, live partnerships & `50`/`100` badges; live external fixtures awaiting `CRICKETDATA_API_KEY` |
-| P10 | Watch Live Broadcast Hub, Countdowns & Fan Prefs | Local Pass (Phase 10) | Live Verified | `003_broadcasts_and_fan_prefs.sql`, allowlisted YouTube/Board adapters, narrowed `frame-src` CSP, `WatchLiveView` (`320px–1440px`), countdowns, highlights, favourites & external chat rooms verified live (`533415e`) |
+| P10 | Watch Live Broadcast Hub, Countdowns & Fan Prefs | Local Pass (Phase 11) | Deploying Phase 11 | `003_broadcasts_and_fan_prefs.sql` + `004_commentary_index_and_broadcast_cleanup.sql`, `highlights,replay` filter fix, status-gated countdowns (`status === 'scheduled'`), allowlisted adapters, narrowed `frame-src` CSP |
 
 ## Phase Log
 
@@ -51,6 +51,11 @@
 - **Phase 9B & Phase 10 (Adaptive External Polling, B1ms Cluster Benchmark & Authorized Broadcast Watch Live Hub):**
   - Evaluated two-instance Redis cluster on `vm-algions-staging` (`WS50_ORIGIN` `3000/3000`, `max 310ms` publish, `192.6 MiB` RAM, automatic failover `11978->11981`); retained single-instance prod (`88.54 MiB` RAM, `0.56%` `app` CPU) because cluster idle CPU averaged `10–15%` above the `10%` `B1ms` burst baseline.
   - Added quota-aware adaptive CricketData polling (`2–5m` live, `20m` quiet, `30m` budget conserve, `80/day` cap), migration `003_broadcasts_and_fan_prefs.sql`, allowlisted `BroadcastService`, narrowed `frame-src` CSP, `WatchLiveView` (`320px–1440px`), countdowns, highlights, favourite teams, external match room chat & snapshot Ask scoping.
+- **Phase 11 (Independent Production Audit Fixes — Quota Isolation, Commentary Cache Drain, Sanitized Errors & Watch Live Fixes):**
+  - Separated `interactive` vs `background` Gemini fallback chains in `GeminiProvider` (promoting `gemini-3-flash-preview` + `gemma-4-26b-a4b-it` with per-model `429`/`404` cooldowns and markdown/preamble JSON recovery via `parseModelJson` while isolating background `CommentaryWorker` from `gemini-3-flash-preview`).
+  - Sanitized `ProviderUnavailableError` messages so raw upstream JSON/HTTP details never leak to HTTP responses, preserving `isQuota` detection for `CommentaryWorker` backoff.
+  - Optimized `CommentaryWorker` for sustainable operation through Jan 31: removed unused `innings`/`phase` from `computeFactHash`, added `004_commentary_index_and_broadcast_cleanup.sql` indexes + SQL fallback cache lookup against historical `source = 'ai'` `balls` rows, raised batch size to `8` (`maxBatchWaitMs = 8500`), fast-drain limit to `40`, and enforced a configurable `300/day` live commentary call budget.
+  - Fixed `WatchLiveView` + `BroadcastService.listBroadcasts` `Highlights & Replays` filter (`kind=highlights,replay`) to include `replay` rows cleanly, and removed the synthetic `+3h` countdown on `bc-icc-upcoming-showcase` while gating UI countdowns strictly to `status === 'scheduled'`.
 
 ## Verification Evidence Log
 
@@ -74,3 +79,4 @@
 | 2026-12-27 02:32 | `B1ms` G1 2-instance cluster benchmark vs single-instance restore (`a3f4b0c`, CI `52007370003`) | Azure `vm-algions-staging` HTTPS/WSS | `a3f4b0c` | PASS (Single Prod Retained) | Cluster `WS50`: `3000/3000`, `max 310ms`, failover `11978->11981`, `192.6 MiB` RAM, idle CPU `10–15%`; reverted to single-instance (`88.54 MiB` RAM, `0.56%` `app` CPU) to protect `B1ms` burst credits |
 | 2026-12-27 02:55 | Full pre-deploy pipeline + `Phase 10` CI (`52010079391` & `52011022192`) | Local + Neon `test` + GitHub Actions | `533415e` | PASS | Unit 12/12, Contract 5/5, Integration 16/16 (`7/7` files), E2E 6/6 (`phase10-watch-live`, `auth-focus`, `p1-p2-features`, `phase2`, `phase5`), `npm audit`: 0 vulns, clean secret scan |
 | 2026-12-27 03:01 | Live Phase 10 acceptance + Chromium 1440 + Firefox 390 + `WS50_ORIGIN` | Azure `vm-algions-staging` HTTPS/WSS | `533415e` | PASS (3000/3000) | Migration `003`, `4` curated broadcasts, `Watch Live` + `Demo` live verified, `cacheHits: 399` during Gemini RPD cooldown, `WS50` `3000/3000` (`max 289ms`, `ge1000ms: 0`), [phase10-desktop-1440.png](evidence/phase10-desktop-1440.png) & [phase10-mobile-390.png](evidence/phase10-mobile-390.png) |
+| 2026-12-27 13:18 | Phase 11 local full verification (`build`, `typecheck`, `lint`, `unit`, `contract`, `integration`, `e2e`, `npm audit --omit=dev`) | Local Node 24.24.0 + Neon `test` + Chromium/Firefox | Pending commit | PASS | Unit `14/14` (`4` files), Contract `5/5`, Integration `16/16` (`7` files), E2E `6/6` (Chromium + Firefox), `npm audit --omit=dev`: `0` vulnerabilities |

@@ -5,7 +5,7 @@ A real-time T20 cricket match centre built with an industrial skeuomorphic Match
 ## Project Status
 
 - **Live Production URL:** [https://krikbuzz-acio.indiasouthcentral.cloudapp.azure.com](https://krikbuzz-acio.indiasouthcentral.cloudapp.azure.com) (Azure `vm-algions-staging`, `Standard_B1ms`, India South Central, Caddy 2 Let's Encrypt HTTPS/WSS, container-local persistent PostgreSQL 17, prebuilt GHCR image [`ghcr.io/areeb8792/aciokrikbuzz/app:latest`](https://github.com/Areeb8792/acioKrikbuzz/pkgs/container/aciokrikbuzz%2Fapp)).
-- **Local, Test & CI Verification:** Passing across Phases 0–10 (unit, contract, PostgreSQL integration on Neon `test` branch, external 50-client WSS load proof on the live Azure origin `max 396 ms`, Chromium desktop + Firefox mobile Playwright E2E incl. live signup focus stability, Watch Live broadcast player, real-world CricketData adaptive adapter, Web Push VAPID, G1 Redis cluster benchmark, live Gemini 3.5/3.8 smoke & 60s throughput audit, GitHub Actions CI + GHCR publish).
+- **Local, Test & CI Verification:** Passing across Phases 0–11 (unit, contract, PostgreSQL integration on Neon `test` branch, external 50-client WSS load proof on the live Azure origin, Chromium desktop + Firefox mobile Playwright E2E incl. live signup focus stability, Watch Live broadcast player, real-world CricketData adaptive adapter, Web Push VAPID, G1 Redis cluster benchmark, live Gemini 3.5/3.8 smoke & quota-isolated fallback, GitHub Actions CI + GHCR publish).
 - **Development & Test Databases:** Neon PostgreSQL 17 (`main` `krikbuzz_dev` & isolated `test` `br-flat-union-bsjizubh`) unchanged; production uses container-local PostgreSQL 17 (`krikbuzz-postgres` inside Docker bridge network, zero public DB exposure) with automated daily `pg_dump` backups.
 - **Public Repository:** [github.com/Areeb8792/acioKrikbuzz](https://github.com/Areeb8792/acioKrikbuzz).
 - Detailed checklist, production screenshots ([docs/evidence/](docs/evidence/)), and timestamped evidence: [docs/STATUS.md](docs/STATUS.md).
@@ -18,8 +18,8 @@ A real-time T20 cricket match centre built with an industrial skeuomorphic Match
 | M2 | Durable live feed & pure reducer | Live Verified | Pure integer-arithmetic T20 reducer, `SELECT ... FOR UPDATE` monotonic `seq`, distinct live vs completed over bars |
 | M3 | Realtime WS + replay-before-live | Live Verified | Raw `ws` at `/ws?matchId=&since=`, register-before-HWM buffering, CSWSH `403`, streaming chunked `/balls?since=&limit=`, external 50-client WSS proof (`3000/3000`, `max 396 ms`) |
 | M4 | Predictions & live leaderboard | Live Verified | Shared `matches` row lock, first-delivery lock (incl. wides), `10/3/0` scoring, WS `leaderboard` broadcast, personal accuracy % analytics |
-| M5 | Fan chat, 429 rate limit, 422 moderation | Live Verified | Rolling 5/10s limiter (`429`), deterministic + Gemini moderation (`422`), fail-closed `503` on outage |
-| M6 | Non-blocking AI commentary & grounded Ask | Live Verified | Lease-based `ai_jobs` worker, 6-ball coalescing, semantic fact validator & cache reuse, `REPEATABLE READ` snapshot Ask bounded by `seq <= asOfSeq` with Ball Receipt citations |
+| M5 | Fan chat, 429 rate limit, 422 moderation | Live Verified | Rolling 5/10s limiter (`429`), deterministic + Gemini priority-isolated moderation fallback (`gemini-3-flash-preview` / `gemma-4-26b-a4b-it`, `422`), sanitized fail-closed `503` on outage |
+| M6 | Non-blocking AI commentary & grounded Ask | Live Verified | Lease-based `ai_jobs` worker, 8-ball coalescing, 9-field delivery cache + SQL join fallback, daily background call cap (`300/day`), `REPEATABLE READ` snapshot Ask bounded by `seq <= asOfSeq` with Ball Receipt citations |
 | M7 | Responsive UX, a11y, tests, docs | Live Verified | `320px–1440px` (incl. `768px` tablet) zero overflow, Chromium + Firefox verified, self-hosted fonts (`data:` CSP), `Escape`/focus trapping, `prefers-reduced-motion` |
 | G1 | Two-instance Redis WS scaling | Tested (Single-vCPU Prod Retained) | `RedisClusterBus` (`REDIS_URL`), distributed chat limiter, PG advisory-lock leader & `ops/docker-compose.cluster.yml` benchmarked on `B1ms` (`3000/3000`, failover OK, idle CPU `10–15%` > `10%` threshold; single-instance prod retained) |
 | G2 | Grounded innings summary (3 highlights) | Live Verified | Idempotent per `(match_id, cycle, innings_no)` with supporting ball/over citations |
@@ -77,7 +77,7 @@ A real-time T20 cricket match centre built with an industrial skeuomorphic Match
 | `DEMO_INTERVAL_MS`, `SIMULATOR_ENABLED` | Simulator delivery cadence (`2000` ms, capped `<= 3000` ms) |
 | `LLM_PROVIDER`, `LLM_API_KEY` | `gemini` or `fake`; supply Gemini API key for live AI |
 | `LLM_MODEL`, `LLM_MODERATION_MODEL`, `LLM_ASK_MODEL` | Defaults: `gemini-3.5-flash-lite` (commentary/moderation), `gemini-3.8-flash` (Ask) |
-| `AI_COMMENTARY_ENABLED`, `AI_CACHE_EQUIVALENT_FACTS`, `AI_COMMENTARY_RPM_LIMIT`, `AI_COMMENTARY_BATCH_SIZE` | Async commentary worker toggle, validated fact-hash cache reuse, RPM budget (`10`), and batch size (`6`) |
+| `AI_COMMENTARY_ENABLED`, `AI_CACHE_EQUIVALENT_FACTS`, `AI_COMMENTARY_RPM_LIMIT`, `AI_COMMENTARY_DAILY_LIMIT`, `AI_COMMENTARY_BATCH_SIZE` | Async commentary worker toggle, 9-field fact-hash + SQL fallback cache, RPM/daily caps (`10` RPM / `300` RPD), and batch size (`8`) |
 | `REDIS_URL` | Optional Redis connection string enabling G1 pub/sub fanout & PG advisory-lock simulator leadership |
 | `CRICKETDATA_API_KEY` | Optional CricketData/CricAPI key for `/api/external/matches` (cached 15m, capped 80/day) |
 | `VAPID_SUBJECT`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Optional Web Push VAPID keys (auto-generated & persisted in DB if omitted) |

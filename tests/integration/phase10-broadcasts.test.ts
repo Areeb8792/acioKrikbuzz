@@ -50,7 +50,43 @@ describe.skipIf(!hasDb)('Phase 10: Official Broadcasts, Security Allowlist, Exte
         '["India","Australia"]'::jsonb,
         '[{"inning":"Australia Inning 1","runs":182,"wickets":6,"overs":20}]'::jsonb,
         now(), now()
-      )
+      );
+      INSERT INTO match_broadcasts (
+        id, external_match_id, provider, source_name, channel_handle, official_url,
+        title, match_title, competition, teams_json, status, kind, is_embeddable, scheduled_start
+      ) VALUES
+        (
+          'bc-ca-highlights-seed',
+          'ext-ca-highlights',
+          'external_link',
+          'Cricket Australia Official',
+          '@cricketcomau',
+          'https://www.cricket.com.au/videos',
+          'CA Highlights',
+          'Australia Highlights',
+          'BBL',
+          '["Australia","India"]'::jsonb,
+          'completed',
+          'highlights',
+          false,
+          NULL
+        ),
+        (
+          'bc-ecb-replay-seed',
+          'ext-ecb-highlights',
+          'external_link',
+          'ECB Official Video Hub',
+          '@ECB_cricket',
+          'https://www.ecb.co.uk/video',
+          'ECB Replay Library',
+          'England Replay',
+          'ECB International',
+          '["England","Australia"]'::jsonb,
+          'completed',
+          'replay',
+          false,
+          NULL
+        );
     `);
 
     const jwtSecret = 'phase10-broadcast-jwt-secret-32chars';
@@ -197,6 +233,13 @@ describe.skipIf(!hasDb)('Phase 10: Official Broadcasts, Security Allowlist, Exte
     expect(csp).toContain('frame-src');
     expect(csp).toContain('https://www.youtube-nocookie.com');
     expect(createRes.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+
+    // Highlights & Replays filter includes both highlights and replay kinds
+    const hlRes = await fetch(`${baseUrl}/api/broadcasts?kind=highlights,replay`);
+    expect(hlRes.status).toBe(200);
+    const hlBody = (await hlRes.json()) as { broadcasts: Array<{ id: string; kind: string }> };
+    expect(hlBody.broadcasts.some((b) => b.kind === 'highlights')).toBe(true);
+    expect(hlBody.broadcasts.some((b) => b.kind === 'replay')).toBe(true);
 
     // Detail endpoint returns explicitly linked external scorecard
     const detailRes = await fetch(`${baseUrl}/api/broadcasts/bc-live-playable`);

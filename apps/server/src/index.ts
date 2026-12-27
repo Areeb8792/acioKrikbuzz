@@ -57,6 +57,7 @@ async function bootstrap() {
   const commentaryWorker = new CommentaryWorker(pool, llmProvider, {
     cacheEquivalentFacts: config.aiCacheEquivalentFacts,
     rpmLimit: config.aiCommentaryRpmLimit,
+    dailyCallLimit: config.aiCommentaryDailyLimit ?? 300,
     batchSize: config.aiCommentaryBatchSize,
     onCommentaryReady: (event) => {
       wsHub.broadcast(event);

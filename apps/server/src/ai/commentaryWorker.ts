@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { Pool } from 'pg';
 import type { CommentaryEvent } from '@krikbuzz/contracts';
 import { TEAM_AUS, TEAM_IND } from '../cricket/squads.js';
-import type { BallCommentaryFacts, LlmProvider } from './provider.js';
+import { ProviderUnavailableError, type BallCommentaryFacts, type LlmProvider } from './provider.js';
 
 const ALL_SQUAD_NAMES = Array.from(
   new Set([...TEAM_IND.batters, ...TEAM_IND.bowlers, ...TEAM_AUS.batters, ...TEAM_AUS.bowlers]),
@@ -13,6 +13,7 @@ export interface CommentaryWorkerOptions {
   maxAttempts?: number;
   cacheEquivalentFacts?: boolean;
   rpmLimit?: number;
+  dailyCallLimit?: number;
   batchSize?: number;
   maxBatchWaitMs?: number;
   onCommentaryReady: (event: CommentaryEvent) => void;
@@ -32,14 +33,10 @@ export interface CommentaryMetrics {
 }
 
 export function computeFactHash(facts: BallCommentaryFacts): string {
-  const overNum = Number(facts.overs.split('.')[0] ?? 0) + 1;
-  const phase = overNum <= 6 ? 'pp' : overNum <= 15 ? 'mid' : 'death';
   return crypto
     .createHash('sha256')
     .update(
       JSON.stringify({
-        innings: facts.innings,
-        phase,
         batter: facts.batter,
         bowler: facts.bowler,
         runs: facts.runs,
@@ -149,8 +146,11 @@ export class CommentaryWorker {
   private readonly maxAttempts: number;
   private readonly cacheEquivalentFacts: boolean;
   private readonly rpmLimit: number;
+  private readonly dailyCallLimit: number;
   private readonly batchSize: number;
   private readonly maxBatchWaitMs: number;
+  private dailyCallDay = new Date().toISOString().slice(0, 10);
+  private dailyCallCount = 0;
 
   public readonly metrics: CommentaryMetrics = {
     aiCalls: 0,
@@ -174,6 +174,7 @@ export class CommentaryWorker {
     this.maxAttempts = options.maxAttempts ?? 4;
     this.cacheEquivalentFacts = options.cacheEquivalentFacts ?? true;
     this.rpmLimit = options.rpmLimit ?? 10;
+    this.dailyCallLimit = options.dailyCallLimit ?? 300;
     this.batchSize = Math.min(8, Math.max(1, options.batchSize ?? 6));
     this.maxBatchWaitMs = options.maxBatchWaitMs ?? 8500;
   }
@@ -218,9 +219,70 @@ export class CommentaryWorker {
 
   private canIssueLiveCall(nowMs = Date.now()): boolean {
     if (nowMs < this.cooldownUntilMs) return false;
+    const today = new Date(nowMs).toISOString().slice(0, 10);
+    if (today !== this.dailyCallDay) {
+      this.dailyCallDay = today;
+      this.dailyCallCount = 0;
+    }
+    if (this.dailyCallCount >= this.dailyCallLimit) return false;
     const cutoff = nowMs - 60000;
     this.recentCallTimestamps = this.recentCallTimestamps.filter((t) => t > cutoff);
     return this.recentCallTimestamps.length < this.rpmLimit;
+  }
+
+  private recordLiveCallAttempt(nowMs = Date.now()): void {
+    const today = new Date(nowMs).toISOString().slice(0, 10);
+    if (today !== this.dailyCallDay) {
+      this.dailyCallDay = today;
+      this.dailyCallCount = 0;
+    }
+    this.dailyCallCount += 1;
+    this.recentCallTimestamps.push(nowMs);
+  }
+
+  private async findValidatedCachedCommentary(
+    facts: BallCommentaryFacts,
+    factHash: string,
+  ): Promise<{ text: string; model: string | null } | null> {
+    const byHash = await this.pool.query<{ text: string; model: string | null }>(
+      `SELECT text, model FROM ball_commentary
+       WHERE fact_hash = $1 AND source = 'ai'
+       ORDER BY generated_at DESC LIMIT 3`,
+      [factHash],
+    );
+    const validByHash = byHash.rows.find((row) => validateCommentaryLine(row.text, facts));
+    if (validByHash) return validByHash;
+
+    // Fallback lookup across equivalent historical deliveries hashed before innings/phase removal
+    const byFacts = await this.pool.query<{ text: string; model: string | null }>(
+      `SELECT bc.text, bc.model
+       FROM ball_commentary bc
+       JOIN balls b ON b.match_id = bc.match_id AND b.seq = bc.seq
+       WHERE bc.source = 'ai'
+         AND b.batter = $1
+         AND b.bowler = $2
+         AND b.runs = $3
+         AND b.bat_runs = $4
+         AND b.extras = $5
+         AND b.extras_type = $6
+         AND b.wicket = $7
+         AND b.wicket_kind IS NOT DISTINCT FROM $8
+         AND b.is_free_hit = $9
+       ORDER BY bc.generated_at DESC
+       LIMIT 3`,
+      [
+        facts.batter,
+        facts.bowler,
+        facts.runs,
+        facts.batRuns,
+        facts.extras,
+        facts.extrasType,
+        facts.wicket,
+        facts.wicketKind,
+        facts.isFreeHit,
+      ],
+    );
+    return byFacts.rows.find((row) => validateCommentaryLine(row.text, facts)) ?? null;
   }
 
   async processNextBatch(
@@ -251,7 +313,7 @@ export class CommentaryWorker {
            WHERE task = 'commentary'
              AND (state = 'pending' OR (state = 'leased' AND lease_until < now()))
            ORDER BY seq DESC
-           LIMIT 25
+           LIMIT 40
            FOR UPDATE SKIP LOCKED
          )
          RETURNING id, match_id, seq, payload_json`,
@@ -259,13 +321,7 @@ export class CommentaryWorker {
       for (const job of fastClaim.rows) {
         const facts = job.payload_json;
         const factHash = computeFactHash(facts);
-        const cached = await this.pool.query<{ text: string; model: string | null }>(
-          `SELECT text, model FROM ball_commentary
-           WHERE fact_hash = $1 AND source = 'ai'
-           ORDER BY generated_at DESC LIMIT 3`,
-          [factHash],
-        );
-        const validCached = cached.rows.find((row) => validateCommentaryLine(row.text, facts));
+        const validCached = await this.findValidatedCachedCommentary(facts, factHash);
         if (validCached) {
           this.metrics.cacheHits += 1;
           await this.saveAndBroadcast(
@@ -332,13 +388,7 @@ export class CommentaryWorker {
       const factHash = computeFactHash(facts);
 
       if (this.cacheEquivalentFacts) {
-        const cached = await this.pool.query<{ text: string; model: string | null }>(
-          `SELECT text, model FROM ball_commentary
-           WHERE fact_hash = $1 AND source = 'ai'
-           ORDER BY generated_at DESC LIMIT 3`,
-          [factHash],
-        );
-        const validCached = cached.rows.find((row) => validateCommentaryLine(row.text, facts));
+        const validCached = await this.findValidatedCachedCommentary(facts, factHash);
         if (validCached) {
           this.metrics.cacheHits += 1;
           await this.saveAndBroadcast(
@@ -387,7 +437,7 @@ export class CommentaryWorker {
 
     // Use validated batch commentary when >= 2 uncached deliveries are queued
     if (uncachedJobs.length >= 2 && this.provider.generateCommentaryBatch) {
-      this.recentCallTimestamps.push(Date.now());
+      this.recordLiveCallAttempt();
       const t0 = performance.now();
       try {
         const batchOut = await this.provider.generateCommentaryBatch(
@@ -435,10 +485,9 @@ export class CommentaryWorker {
         }
         return completed;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
         await this.handleWorkerError(
           uncachedJobs.map((u) => u.job),
-          msg,
+          err,
         );
         return completed;
       }
@@ -447,7 +496,7 @@ export class CommentaryWorker {
     for (const { job, factHash } of uncachedJobs) {
       const facts = job.payload_json;
       try {
-        this.recentCallTimestamps.push(Date.now());
+        this.recordLiveCallAttempt();
         const t0 = performance.now();
         const generated = await this.provider.generateCommentary(facts);
         const elapsed = Math.round(performance.now() - t0);
@@ -478,8 +527,7 @@ export class CommentaryWorker {
         );
         completed += 1;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        await this.handleWorkerError([job], msg);
+        await this.handleWorkerError([job], err);
       }
     }
 
@@ -537,10 +585,15 @@ export class CommentaryWorker {
 
   private async handleWorkerError(
     jobs: Array<{ id: string; attempts: number }>,
-    msg: string,
+    err: unknown,
   ): Promise<void> {
+    const msg = err instanceof Error ? err.message : String(err);
+    const isQuota =
+      (err instanceof ProviderUnavailableError && err.isQuota) ||
+      msg.includes('429') ||
+      msg.toLowerCase().includes('quota');
     this.metrics.aiErrors += 1;
-    if (msg.includes('429') || msg.toLowerCase().includes('quota')) {
+    if (isQuota) {
       this.metrics.quotaBackoffs += 1;
       this.consecutive429s += 1;
       const backoffMs = Math.min(300_000, 30_000 * 2 ** (this.consecutive429s - 1));

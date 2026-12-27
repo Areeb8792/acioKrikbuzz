@@ -108,7 +108,7 @@ export function WatchLiveView({
       const filters: { status?: string; kind?: string; team?: string } = {};
       if (filterMode === 'live') filters.status = 'live';
       else if (filterMode === 'scheduled') filters.status = 'scheduled';
-      else if (filterMode === 'highlights') filters.kind = 'highlights';
+      else if (filterMode === 'highlights') filters.kind = 'highlights,replay';
       if (teamFilter) filters.team = teamFilter;
 
       const res = await fetchBroadcasts(filters);
@@ -237,7 +237,8 @@ export function WatchLiveView({
     }
   };
 
-  const countdownStr = selected ? formatCountdown(selected.scheduledStart, nowMs) : null;
+  const countdownStr =
+    selected && selected.status === 'scheduled' ? formatCountdown(selected.scheduledStart, nowMs) : null;
 
   return (
     <section aria-label="Watch Live official cricket broadcasts">
@@ -578,7 +579,7 @@ export function WatchLiveView({
         <div className="discovery-grid">
           {broadcasts.map((b) => {
             const active = selected?.id === b.id;
-            const cd = formatCountdown(b.scheduledStart, nowMs);
+            const cd = b.status === 'scheduled' ? formatCountdown(b.scheduledStart, nowMs) : null;
             const isFav = b.teams.some((t) => prefs.favouriteTeams.includes(t));
             return (
               <button
